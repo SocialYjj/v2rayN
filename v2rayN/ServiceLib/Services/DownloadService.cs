@@ -90,6 +90,35 @@ public class DownloadService : IDisposable
         return 0;
     }
 
+    public async Task<double> MeasureDownloadSpeedAsync(string url, TimeSpan duration, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(duration);
+        using var client = new HttpClient(Handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
+        var timer = new Stopwatch();
+        long downloadedBytes = 0;
+        try
+        {
+            using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            await using var download = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
+            var buffer = new byte[64 * 1024];
+            timer.Start();
+            int bytesRead;
+            while ((bytesRead = await download.ReadAsync(buffer.AsMemory(), deadline.Token).ConfigureAwait(false)) > 0)
+            {
+                downloadedBytes += bytesRead;
+            }
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // A time-limited download still measures the bytes transferred before its deadline.
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return downloadedBytes == 0 ? 0 : downloadedBytes / 1_000_000d / Math.Max(0.001, timer.Elapsed.TotalSeconds);
+    }
+
     /// <summary>
     ///     Downloads a file and reports progress through events.
     /// </summary>

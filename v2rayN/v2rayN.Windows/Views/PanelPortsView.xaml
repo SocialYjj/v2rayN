@@ -226,7 +226,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
                 <DataGridTextColumn Header="延时" Binding="{Binding Delay}" SortMemberPath="LatencyMs" />
-                <DataGridTextColumn Header="速度 (MB/s)" Binding="{Binding SpeedMbPerSecond, StringFormat={}{0:0.##}, TargetNullValue=—}" />
+                <DataGridTextColumn Header="速度 (MB/s)" Binding="{Binding DownloadSpeed}" SortMemberPath="SpeedMbPerSecond" />
                 <DataGridTextColumn Header="IP 信息" Width="*" MinWidth="110" Binding="{Binding ExitDetails}">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">

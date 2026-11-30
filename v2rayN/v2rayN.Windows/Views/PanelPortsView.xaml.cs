@@ -28,6 +28,15 @@ public partial class PanelPortsView : UserControl, IDisposable
 
     private TargetRow? SelectedRow => targetList.SelectedItems.Count == 1 ? targetList.SelectedItem as TargetRow : null;
 
+    private string? ActivePrimaryTargetKey
+    {
+        get
+        {
+            var primaryIndex = ConfigTextHandler.Config.IndexId;
+            return primaryIndex == PanelPrimaryProfile.ManagedIndexId ? _managedPrimaryKey : primaryIndex;
+        }
+    }
+
     public PanelPortsView(Func<string, PanelTarget, Task> activatePrimary)
     {
         _activatePrimary = activatePrimary;
@@ -309,10 +318,10 @@ public partial class PanelPortsView : UserControl, IDisposable
         }
 
         var selected = SelectedRow;
-        var canTestProxy = selected?.Target is { } target && PanelPortConfiguration.Cores.Any(target.Supports);
+        var canTestProxy = selection.Any(row => row.CanTestProxy);
         menuSetPrimary.IsEnabled = PanelPrimaryProfile.CoreFor(selected?.Target) is not null;
         menuViewNode.Visibility = selected is { Category: "node", Target: not null } ? Visibility.Visible : Visibility.Collapsed;
-        menuTcpLatency.IsEnabled = selected?.CanTestTcp == true;
+        menuTcpLatency.IsEnabled = selection.Any(row => row.CanTestTcp);
         menuProxyLatency.IsEnabled = canTestProxy;
         menuSpeed.IsEnabled = canTestProxy;
         menuAddPort.IsEnabled = selected is { CoreOptions.Count: > 0 };
@@ -335,19 +344,18 @@ public partial class PanelPortsView : UserControl, IDisposable
 
     private async void TestTcpLatency(object sender, RoutedEventArgs e) => await TestSelectedTcpLatencyAsync();
 
-    private Task TestSelectedTcpLatencyAsync() => SelectedRow is { CanTestTcp: true } row
-        ? RunOperationAsync("正在测试 TCP 延时…", async () =>
+    private Task TestSelectedTcpLatencyAsync() => TestSelectedTargetsAsync("TCP 延时", row => row.CanTestTcp,
+        async row =>
         {
             var latency = await SpeedtestService.GetTcpingTime(row.Server, row.RemotePort!.Value, _lifetime.Token);
             row.RecordLatency(latency);
-            return latency >= 0 ? $"TCP 延时 {latency} ms。" : "TCP 连接失败。";
-        })
-        : Task.CompletedTask;
+            return new TargetMeasurement(latency >= 0, latency >= 0 ? $"TCP 延时 {latency} ms。" : "TCP 连接失败。");
+        }, row => row.RecordLatency(-1));
 
     private async void TestProxyLatency(object sender, RoutedEventArgs e) => await TestSelectedProxyLatencyAsync();
 
     private Task TestSelectedProxyLatencyAsync() =>
-        ProbeSelectedProxyAsync("正在测试真连接延时和 IP…", async (row, proxyPort) =>
+        TestSelectedProxiesAsync("真连接延时和 IP", async (row, proxyPort) =>
         {
             var proxyHandler = HttpClientHelper.CreateProxySocketsHttpHandler(proxyPort);
             proxyHandler.ConnectTimeout = Global.LocalFetch;
@@ -362,67 +370,115 @@ public partial class PanelPortsView : UserControl, IDisposable
                 row.RecordExitDetails(string.IsNullOrWhiteSpace(country) || country == "unknown"
                     ? parsedAddress.ToString()
                     : $"{parsedAddress} · {country}");
-                return $"{latencyLabel}，已更新出口 IP。";
+                return new TargetMeasurement(latency >= 0, $"{latencyLabel}，已更新出口 IP。");
             }
-            return $"{latencyLabel}，IP 查询没有返回有效地址。";
+            row.RecordExitDetails("查询失败");
+            return new TargetMeasurement(false, $"{latencyLabel}，IP 查询没有返回有效地址。");
+        }, row =>
+        {
+            row.RecordLatency(-1);
+            row.RecordExitDetails("查询失败");
         });
 
     private async void TestSpeed(object sender, RoutedEventArgs e) => await TestSelectedSpeedAsync();
 
     private Task TestSelectedSpeedAsync() =>
-        ProbeSelectedProxyAsync("正在测试下载速度…", async (row, proxyPort) =>
+        TestSelectedProxiesAsync("下载速度", async (row, proxyPort) =>
         {
             var settings = ConfigTextHandler.Config.SpeedTestItem;
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(settings.SpeedTestTimeout));
             using var download = new DownloadService
             {
                 Handler = HttpClientHelper.CreateProxySocketsHttpHandler(proxyPort),
                 DisposeHandler = true,
             };
-            double speed = 0;
-            try
-            {
-                await download.DownloadDataAsync(settings.SpeedTestUrl, (_, measurement) =>
-                {
-                    if (double.TryParse(measurement, out var reading) && double.IsFinite(reading) && reading > 0)
-                    {
-                        Interlocked.Exchange(ref speed, reading);
-                    }
-                    return Task.CompletedTask;
-                }, deadline.Token);
-            }
-            catch (OperationCanceledException) when (!_lifetime.IsCancellationRequested)
-            {
-                // A timed sample may already have yielded a speed reading.
-            }
-            if (speed <= 0)
-            {
-                return "测速未取得下载数据。";
-            }
+            var speed = await download.MeasureDownloadSpeedAsync(
+                settings.SpeedTestUrl, TimeSpan.FromSeconds(settings.SpeedTestTimeout), _lifetime.Token);
             row.RecordSpeed(speed);
-            return $"下载速度 {speed:0.##} MB/s。";
-        });
+            return new TargetMeasurement(speed > 0, speed > 0 ? $"下载速度 {speed:0.##} MB/s。" : "测速未取得下载数据。");
+        }, row => row.RecordSpeed(0));
 
-    private Task ProbeSelectedProxyAsync(string caption, Func<TargetRow, int, Task<string>> measure)
+    private Task TestSelectedProxiesAsync(string testName, Func<TargetRow, int, Task<TargetMeasurement>> measure,
+        Action<TargetRow> markFailed)
     {
-        if (_workspace is not { } workspace || SelectedRow is not { Target: { } target } row
-            || !PanelPortConfiguration.Cores.Any(target.Supports))
+        if (_workspace is not { } workspace)
         {
             return Task.CompletedTask;
         }
 
-        return RunOperationAsync(caption, async () =>
+        var activeBindings = _runtime?.ActiveBindings ?? [];
+        return TestSelectedTargetsAsync(testName, row => row.CanTestProxy, async row =>
         {
-            if (target.Kind is ("pool" or "chain")
-                && _runtime?.ActiveBindings.FirstOrDefault(binding => binding.TargetId == target.Id) is { } active)
+            if (row.PrimaryTargetKey is { } targetKey && targetKey == ActivePrimaryTargetKey)
+            {
+                return await measure(row, AppManager.Instance.GetLocalPort(EInboundProtocol.socks));
+            }
+
+            var active = activeBindings.Where(binding => binding.TargetId == row.Id).MinBy(binding => binding.Port);
+            if (active is not null)
             {
                 return await measure(row, active.Port);
             }
+
             using var temporaryRuntime = new PanelPortRuntime();
-            var binding = PanelLocalPorts.CreateProbeBinding(target, workspace.Bindings.Concat(_runtime?.ActiveBindings ?? []));
+            var binding = PanelLocalPorts.CreateProbeBinding(row.Target!, workspace.Bindings.Concat(activeBindings));
             await Task.Run(() => temporaryRuntime.StartBindingAsync(workspace, binding, _lifetime.Token));
             return await measure(row, binding.Port);
+        }, markFailed);
+    }
+
+    private Task TestSelectedTargetsAsync(string testName, Func<TargetRow, bool> canTest,
+        Func<TargetRow, Task<TargetMeasurement>> measure, Action<TargetRow> markFailed)
+    {
+        var selection = targetList.SelectedItems.Cast<TargetRow>().ToArray();
+        var targets = selection.Where(canTest).ToArray();
+        if (targets.Length == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        return RunOperationAsync($"正在测试{testName}…", async () =>
+        {
+            var successful = 0;
+            string? firstFailure = null;
+            string? lastMessage = null;
+            for (var index = 0; index < targets.Length; index++)
+            {
+                _lifetime.Token.ThrowIfCancellationRequested();
+                var row = targets[index];
+                statusText.Text = $"正在测试{testName} {index + 1}/{targets.Length} · {row.Name}";
+                TargetMeasurement measurement;
+                try
+                {
+                    measurement = await measure(row);
+                }
+                catch (Exception error) when (error is InvalidDataException or HttpRequestException or IOException
+                    or JsonException or Win32Exception or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+                {
+                    markFailed(row);
+                    Logging.SaveLog(nameof(PanelPortsView), error);
+                    measurement = new TargetMeasurement(false, error is InvalidDataException
+                        ? error.Message
+                        : $"测试失败（{error.GetType().Name}）。");
+                }
+
+                if (measurement.Succeeded)
+                {
+                    successful++;
+                }
+                else
+                {
+                    firstFailure ??= $"{row.Name}：{measurement.Message}";
+                }
+                lastMessage = measurement.Message;
+            }
+
+            if (selection.Length == 1)
+            {
+                return lastMessage!;
+            }
+            var skipped = selection.Length - targets.Length;
+            var summary = $"{testName}测试完成。成功 {successful}，未成功 {targets.Length - successful}，跳过 {skipped}。";
+            return firstFailure is null ? summary : $"{summary} {firstFailure}";
         });
     }
 
@@ -587,8 +643,7 @@ public partial class PanelPortsView : UserControl, IDisposable
             return;
         }
         var active = (_runtime?.ActiveBindings ?? []).ToHashSet();
-        var primaryIndex = ConfigTextHandler.Config.IndexId;
-        var primaryKey = primaryIndex == PanelPrimaryProfile.ManagedIndexId ? _managedPrimaryKey : primaryIndex;
+        var primaryKey = ActivePrimaryTargetKey;
         foreach (var row in _targets)
         {
             if (row.UpdateActive(active))
@@ -630,6 +685,8 @@ public partial class PanelPortsView : UserControl, IDisposable
         _runtime?.Dispose();
         GC.SuppressFinalize(this);
     }
+
+    private readonly record struct TargetMeasurement(bool Succeeded, string Message);
 
     private sealed record CoreOption(ECoreType Core, string Label);
 
@@ -691,6 +748,7 @@ public partial class PanelPortsView : UserControl, IDisposable
             int latency => $"{latency} ms",
         };
         public double? SpeedMbPerSecond => _testedSpeed ?? Target?.SpeedMbPerSecond;
+        public string DownloadSpeed => _testedSpeed is <= 0 ? "失败" : SpeedMbPerSecond?.ToString("0.##") ?? "—";
         public string ExitDetails => _testedExitDetails ?? SnapshotExitDetails;
         private string SnapshotExitDetails => Target?.ExitIp is not { Length: > 0 } ip
             ? "—"
@@ -699,6 +757,7 @@ public partial class PanelPortsView : UserControl, IDisposable
             ? $"{(host.Contains(':') && !host.StartsWith('[') ? $"[{host}]" : host)}:{RemotePort}"
             : null;
         public bool CanTestTcp => ServerEndpoint is not null && Transport is not ("QUIC" or "UDP" or "H3");
+        public bool CanTestProxy => CoreOptions.Count > 0;
         public IEnumerable<string> ListeningProxyAddresses => _listeningPorts.Select(port => $"socks5://127.0.0.1:{port}");
         public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -731,6 +790,7 @@ public partial class PanelPortsView : UserControl, IDisposable
         {
             _testedSpeed = speed;
             NotifyPropertyChanged(nameof(SpeedMbPerSecond));
+            NotifyPropertyChanged(nameof(DownloadSpeed));
         }
 
         public void RecordExitDetails(string exitDetails)
