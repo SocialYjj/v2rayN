@@ -24,7 +24,8 @@ public partial class App
     /// <param name="e"></param>
     protected override async void OnStartup(StartupEventArgs e)
     {
-        var exePathKey = Utils.GetMd5(Utils.GetExePath());
+        var executablePath = Utils.GetExePath();
+        var exePathKey = Utils.GetMd5(executablePath);
 
         var rebootas = e.Args.Any(t => t == Global.RebootAs);
         ProgramStarted = new EventWaitHandle(false, EventResetMode.AutoReset, exePathKey, out var bCreatedNew);
@@ -33,6 +34,13 @@ public partial class App
             ProgramStarted.Set();
             Environment.Exit(0);
             return;
+        }
+
+        if (!bCreatedNew && e.Args is [Global.RebootAs, var restartSourceId]
+            && int.TryParse(restartSourceId, out var previousProcessId) && previousProcessId != Environment.ProcessId)
+        {
+            // The old instance owns the configured listeners until it exits.
+            await WaitForRestartSourceExitAsync(previousProcessId, executablePath);
         }
 
         if (!AppManager.Instance.InitApp())
@@ -68,6 +76,28 @@ public partial class App
         var mainWindow = (MainWindow)viewFor;
         mainWindow.Show();
         MainWindow = mainWindow;
+        await mainWindow.StartPanelPortsWithAppAsync();
+    }
+
+    private static async Task WaitForRestartSourceExitAsync(int processId, string executablePath)
+    {
+        try
+        {
+            using var previous = Process.GetProcessById(processId);
+            if (string.Equals(previous.MainModule?.FileName, executablePath, StringComparison.OrdinalIgnoreCase))
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await previous.WaitForExitAsync(deadline.Token);
+            }
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException)
+        {
+            // The old process can exit while the new instance obtains its handle.
+        }
+        catch (Exception error) when (error is Win32Exception or OperationCanceledException)
+        {
+            Logging.SaveLog(nameof(WaitForRestartSourceExitAsync), error);
+        }
     }
 
     private void App_DispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)

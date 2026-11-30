@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using ServiceLib.Services.Panel;
 
 namespace v2rayN.Panel;
@@ -9,6 +10,10 @@ public sealed record PanelPortWorkspace
     public required string Link { get; init; }
     public required PanelSnapshot Snapshot { get; init; }
     public required List<PanelPortBinding> Bindings { get; init; }
+
+    // Preserve the opt-in saved by builds that only started ports at Windows logon.
+    [JsonPropertyName("start_ports_at_logon")]
+    public bool StartPortsWithApp { get; init; }
     public Dictionary<string, PanelPoolPreference> PoolPreferences { get; init; } = new(StringComparer.Ordinal);
 
     internal PanelPortWorkspace WithPoolPreference(string groupName, PanelPoolPreference preference)
@@ -26,6 +31,8 @@ public sealed record PanelPortWorkspace
     }
 
     private static string StatePath => Utils.GetConfigPath("panel-ports.dpapi");
+
+    internal static bool HasSavedState => File.Exists(StatePath);
 
     public static async Task<PanelPortWorkspace?> LoadAsync()
     {

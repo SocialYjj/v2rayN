@@ -111,6 +111,14 @@
                 ToolTip="首次输入链接，之后可留空刷新已保存的订阅。" />
         </DockPanel>
         <DockPanel Grid.Row="1" Margin="0,0,0,8">
+            <CheckBox
+                x:Name="startPortsWithApp"
+                Margin="12,0,0,0"
+                VerticalAlignment="Center"
+                Click="ChangeStartPortsWithApp"
+                Content="启动软件时开启端口"
+                DockPanel.Dock="Right"
+                IsEnabled="False" />
             <TabControl
                 x:Name="targetKind"
                 Margin="0,0,12,0"

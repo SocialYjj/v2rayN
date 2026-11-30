@@ -21,7 +21,7 @@ public partial class PanelPortsView : UserControl, IDisposable
     private List<TargetRow> _targets = [];
     private string? _managedPrimaryKey;
     private int _operationVersion;
-    private bool _initialized;
+    private Task? _workspaceLoad;
     private bool _busy;
     private bool _closed;
     private bool _refreshingMihomoSelections;
@@ -54,7 +54,7 @@ public partial class PanelPortsView : UserControl, IDisposable
     private async void RefreshPrimaryOnVisibility(object sender, DependencyPropertyChangedEventArgs e)
     {
         _statusTimer.IsEnabled = IsVisible;
-        if (!IsVisible || !_initialized || _busy || _closed)
+        if (!IsVisible || _workspaceLoad is null || _busy || _closed)
         {
             return;
         }
@@ -74,22 +74,26 @@ public partial class PanelPortsView : UserControl, IDisposable
         }
     }
 
-    private async void LoadWorkspace(object sender, RoutedEventArgs e)
+    private async void LoadWorkspace(object sender, RoutedEventArgs e) => await LoadWorkspaceAsync();
+
+    private Task LoadWorkspaceAsync() => _workspaceLoad ??= RunOperationAsync("正在读取面板配置…", async () =>
     {
-        if (_initialized)
+        _workspace = await Task.Run(PanelPortWorkspace.LoadAsync);
+        _managedPrimaryKey = await PanelPrimaryProfile.ReadManagedTargetKeyAsync();
+        RefreshTargets();
+        return _workspace is null
+            ? "导入聚合面板订阅可查看目标并设置本地端口。"
+            : SubscriptionStatus();
+    });
+
+    internal async Task StartPortsWithAppAsync()
+    {
+        await LoadWorkspaceAsync();
+        if (_workspace is { StartPortsWithApp: true, Bindings.Count: > 0 } workspace)
         {
-            return;
+            await StartConfiguredPortsAsync(workspace);
+            Logging.SaveLog($"启动软件时开启本地端口 - {statusText.Text}");
         }
-        _initialized = true;
-        await RunOperationAsync("正在读取面板配置…", async () =>
-        {
-            _workspace = await Task.Run(PanelPortWorkspace.LoadAsync);
-            _managedPrimaryKey = await PanelPrimaryProfile.ReadManagedTargetKeyAsync();
-            RefreshTargets();
-            return _workspace is null
-                ? "导入聚合面板订阅可查看目标并设置本地端口。"
-                : SubscriptionStatus();
-        });
     }
 
     private async void SyncSubscription(object sender, RoutedEventArgs e)
@@ -109,7 +113,13 @@ public partial class PanelPortsView : UserControl, IDisposable
             var snapshot = await source.DownloadAsync(_lifetime.Token);
             var nextWorkspace = _workspace is { } current && source.Matches(PanelSubscription.FromLink(current.Link))
                 ? current with { Link = link, Snapshot = snapshot }
-                : new PanelPortWorkspace { Link = link, Snapshot = snapshot, Bindings = SuggestedBindings(snapshot) };
+                : new PanelPortWorkspace
+                {
+                    Link = link,
+                    Snapshot = snapshot,
+                    Bindings = SuggestedBindings(snapshot),
+                    StartPortsWithApp = _workspace?.StartPortsWithApp ?? false,
+                };
             await SaveWorkspaceAsync(nextWorkspace);
             subscriptionLink.Clear();
             RefreshTargets();
@@ -488,6 +498,22 @@ public partial class PanelPortsView : UserControl, IDisposable
         _workspace = workspace;
     }
 
+    private async void ChangeStartPortsWithApp(object sender, RoutedEventArgs e)
+    {
+        if (_workspace is not { } workspace)
+        {
+            return;
+        }
+
+        var startWithApp = startPortsWithApp.IsChecked == true;
+        await RunOperationAsync("正在保存端口启动设置…", async () =>
+        {
+            await SaveWorkspaceAsync(workspace with { StartPortsWithApp = startWithApp });
+            return startWithApp ? "已设置启动软件时开启端口。" : "已关闭随软件启动端口。";
+        });
+        startPortsWithApp.IsChecked = _workspace.StartPortsWithApp;
+    }
+
     private async void ApplyPorts(object sender, RoutedEventArgs e)
     {
         if (_workspace is not { } workspace)
@@ -495,14 +521,17 @@ public partial class PanelPortsView : UserControl, IDisposable
             statusText.Text = "请先同步聚合面板订阅。";
             return;
         }
-        await RunOperationAsync("正在校验并启动本地端口…", async () =>
+        await StartConfiguredPortsAsync(workspace);
+    }
+
+    private Task StartConfiguredPortsAsync(PanelPortWorkspace workspace) =>
+        RunOperationAsync("正在校验并启动本地端口…", async () =>
         {
             _runtime ??= new PanelPortRuntime();
             await Task.Run(() => _runtime.ApplyAsync(workspace, workspace.Bindings, _lifetime.Token));
             var active = _runtime.ActiveBindings;
             return $"{active.Count} 个 SOCKS5 端口已监听 127.0.0.1，使用 {active.Select(binding => binding.Core).Distinct().Count()} 种内核。";
         });
-    }
 
     private async void StopPorts(object sender, RoutedEventArgs e)
     {
@@ -552,6 +581,8 @@ public partial class PanelPortsView : UserControl, IDisposable
 
     private void RefreshTargets()
     {
+        startPortsWithApp.IsEnabled = _workspace is not null;
+        startPortsWithApp.IsChecked = _workspace?.StartPortsWithApp ?? false;
         _targets = [];
         if (_workspace is { } workspace)
         {

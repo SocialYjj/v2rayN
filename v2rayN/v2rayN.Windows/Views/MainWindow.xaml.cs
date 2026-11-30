@@ -163,12 +163,18 @@ public partial class MainWindow
 
     #region Event
 
+    private PanelPortsView PanelPorts => (PanelPortsView)(panelPortsHost.Content ??= new PanelPortsView(ActivatePanelPrimaryAsync));
+
+    internal Task StartPanelPortsWithAppAsync() => PanelPortWorkspace.HasSavedState
+        ? PanelPorts.StartPortsWithAppAsync()
+        : Task.CompletedTask;
+
     private void TogglePanelPorts(object sender, RoutedEventArgs e)
     {
         var show = panelPortsHost.Visibility != Visibility.Visible;
         if (show)
         {
-            panelPortsHost.Content ??= new PanelPortsView(ActivatePanelPrimaryAsync);
+            _ = PanelPorts;
         }
         panelPortsHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         nativeWorkspace.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
