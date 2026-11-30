@@ -1,0 +1,211 @@
+using YamlDotNet.Core;
+using YamlDotNet.RepresentationModel;
+
+namespace ServiceLib.Services.Panel;
+
+public sealed record PanelCoreConfiguration(ECoreType Core, IReadOnlyList<int> Ports, string Contents);
+
+public static class PanelPortConfiguration
+{
+    public static IReadOnlyList<ECoreType> Cores { get; } = Array.AsReadOnly(
+        new[] { ECoreType.Xray, ECoreType.sing_box, ECoreType.mihomo });
+
+    public static string CoreLabel(ECoreType core) => core switch
+    {
+        ECoreType.sing_box => "sing-box",
+        ECoreType.mihomo => "Mihomo",
+        _ => core.ToString(),
+    };
+
+    public static void ValidatePorts(IEnumerable<PanelPortBinding> bindings)
+    {
+        var occupiedPorts = new HashSet<int>();
+        foreach (var binding in bindings)
+        {
+            if (binding.Port is < 1 or > 65535)
+            {
+                throw new InvalidDataException("端口号须在 1 到 65535 之间。");
+            }
+            if (!occupiedPorts.Add(binding.Port))
+            {
+                throw new InvalidDataException($"端口 {binding.Port} 已绑定。");
+            }
+        }
+    }
+
+    public static IReadOnlyList<PanelCoreConfiguration> Build(PanelSnapshot snapshot, IReadOnlyList<PanelPortBinding> bindings)
+    {
+        ValidatePorts(bindings);
+        var targets = snapshot.Targets.ToDictionary(target => target.Id, StringComparer.Ordinal);
+        var routes = new List<PortRoute>();
+        foreach (var binding in bindings)
+        {
+            if (!targets.TryGetValue(binding.TargetId, out var target))
+            {
+                throw new InvalidDataException($"端口 {binding.Port} 的目标已下线，请调整绑定。");
+            }
+            if (!target.Supports(binding.Core))
+            {
+                throw new InvalidDataException($"端口 {binding.Port} 的目标不支持 {CoreLabel(binding.Core)}。");
+            }
+            routes.Add(new PortRoute(binding, target));
+        }
+
+        return routes.GroupBy(route => route.Binding.Core).Select(group =>
+        {
+            var ports = group.OrderBy(route => route.Binding.Port).ToList();
+            var contents = group.Key switch
+            {
+                ECoreType.Xray => Xray(ports).ToJsonString(),
+                ECoreType.sing_box => SingBox(ports).ToJsonString(),
+                ECoreType.mihomo => SaveYaml(Mihomo(ports, snapshot.Mihomo)),
+                _ => throw new InvalidDataException("不支持所选内核。"),
+            };
+            return new PanelCoreConfiguration(group.Key, ports.Select(route => route.Binding.Port).ToArray(), contents);
+        }).ToArray();
+    }
+
+    private static JsonObject Xray(List<PortRoute> ports)
+    {
+        var inbounds = new JsonArray();
+        var outbounds = new JsonArray(new JsonObject { ["tag"] = "blocked", ["protocol"] = "blackhole" });
+        var rules = new JsonArray();
+        foreach (var route in ports)
+        {
+            inbounds.Add(new JsonObject
+            {
+                ["tag"] = route.Inbound, ["listen"] = Global.Loopback, ["port"] = route.Binding.Port,
+                ["protocol"] = "socks", ["settings"] = new JsonObject { ["auth"] = "noauth", ["udp"] = true },
+            });
+            outbounds.Add(NativeOutbound(route, "xray"));
+            rules.Add(new JsonObject
+            {
+                ["type"] = "field", ["inboundTag"] = new JsonArray(route.Inbound), ["outboundTag"] = route.Outbound,
+            });
+        }
+        return new JsonObject
+        {
+            ["log"] = new JsonObject { ["loglevel"] = "warning" },
+            ["inbounds"] = inbounds, ["outbounds"] = outbounds, ["routing"] = new JsonObject { ["rules"] = rules },
+        };
+    }
+
+    private static JsonObject SingBox(List<PortRoute> ports)
+    {
+        var inbounds = new JsonArray();
+        var outbounds = new JsonArray();
+        var rules = new JsonArray();
+        foreach (var route in ports)
+        {
+            inbounds.Add(new JsonObject
+            {
+                ["type"] = "socks", ["tag"] = route.Inbound, ["listen"] = Global.Loopback,
+                ["listen_port"] = route.Binding.Port,
+            });
+            outbounds.Add(NativeOutbound(route, "sing-box"));
+            rules.Add(new JsonObject
+            {
+                ["inbound"] = new JsonArray(route.Inbound), ["action"] = "route", ["outbound"] = route.Outbound,
+            });
+        }
+        rules.Add(new JsonObject { ["action"] = "reject" });
+        return new JsonObject
+        {
+            ["log"] = new JsonObject { ["level"] = "warn" },
+            ["inbounds"] = inbounds, ["outbounds"] = outbounds, ["route"] = new JsonObject { ["rules"] = rules },
+        };
+    }
+
+    private static JsonObject NativeOutbound(PortRoute route, string core)
+    {
+        var outbound = (JsonObject)route.Target.Native[core].DeepClone();
+        outbound["tag"] = route.Outbound;
+        return outbound;
+    }
+
+    private static JsonObject Mihomo(List<PortRoute> ports, PanelMihomo snapshot)
+    {
+        var availableProxies = snapshot.Proxies.ToDictionary(proxy => (string)proxy["name"]!, StringComparer.Ordinal);
+        var availableGroups = snapshot.ProxyGroups.ToDictionary(group => (string)group["name"]!, StringComparer.Ordinal);
+        var proxies = new JsonArray();
+        var groups = new JsonArray();
+        var listeners = new JsonArray();
+        var included = new HashSet<string>(["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"], StringComparer.Ordinal);
+        var stack = new HashSet<string>(StringComparer.Ordinal);
+
+        void Include(string name)
+        {
+            if (included.Contains(name))
+            {
+                return;
+            }
+            if (!stack.Add(name))
+            {
+                throw new InvalidDataException("节点池或链式代理存在循环引用。");
+            }
+            if (availableProxies.TryGetValue(name, out var proxy))
+            {
+                if ((string?)proxy["dialer-proxy"] is { Length: > 0 } upstream)
+                {
+                    Include(upstream);
+                }
+                proxies.Add(proxy.DeepClone());
+            }
+            else if (availableGroups.TryGetValue(name, out var group) && group["proxies"] is JsonArray members)
+            {
+                foreach (var member in members)
+                {
+                    Include((string)member!);
+                }
+                groups.Add(group.DeepClone());
+            }
+            else
+            {
+                throw new InvalidDataException("节点池或链式代理缺少依赖。");
+            }
+            stack.Remove(name);
+            included.Add(name);
+        }
+
+        foreach (var route in ports)
+        {
+            Include(route.Target.Mihomo!);
+            listeners.Add(new JsonObject
+            {
+                ["name"] = route.Inbound, ["type"] = "socks", ["listen"] = Global.Loopback,
+                ["port"] = route.Binding.Port, ["udp"] = true, ["proxy"] = route.Target.Mihomo,
+            });
+        }
+        return new JsonObject
+        {
+            ["mode"] = "global", ["allow-lan"] = false, ["ipv6"] = true, ["log-level"] = "warning",
+            ["proxies"] = proxies, ["proxy-groups"] = groups, ["listeners"] = listeners,
+        };
+    }
+
+    private static string SaveYaml(JsonObject configuration)
+    {
+        static YamlNode ToYaml(JsonNode? node)
+        {
+            return node switch
+            {
+                JsonObject mapping => new YamlMappingNode(mapping.Select(property =>
+                    new KeyValuePair<YamlNode, YamlNode>(new YamlScalarNode(property.Key), ToYaml(property.Value)))),
+                JsonArray sequence => new YamlSequenceNode(sequence.Select(ToYaml)),
+                JsonValue value when value.GetValueKind() == JsonValueKind.String =>
+                    new YamlScalarNode(value.GetValue<string>()) { Style = ScalarStyle.DoubleQuoted },
+                _ => new YamlScalarNode(node?.ToJsonString() ?? "null") { Style = ScalarStyle.Plain },
+            };
+        }
+
+        using var writer = new StringWriter();
+        new YamlStream(new YamlDocument(ToYaml(configuration))).Save(writer, false);
+        return writer.ToString();
+    }
+
+    private sealed record PortRoute(PanelPortBinding Binding, PanelTarget Target)
+    {
+        public string Inbound => $"port-{Binding.Port}";
+        public string Outbound => $"exit-{Binding.Port}";
+    }
+}

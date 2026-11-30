@@ -1,0 +1,78 @@
+using System.Net;
+using System.Net.Sockets;
+using ServiceLib.Services.Panel;
+
+namespace v2rayN.Panel;
+
+internal static class PanelLocalPorts
+{
+    public static void EnsureSeparateFromMain(IEnumerable<PanelPortBinding> bindings)
+    {
+        var mainPorts = MainPorts();
+        foreach (var binding in bindings)
+        {
+            if (mainPorts.Contains(binding.Port))
+            {
+                throw new InvalidDataException($"端口 {binding.Port} 供 v2rayN 主节点使用，请输入其他端口。");
+            }
+        }
+    }
+
+    public static PanelPortBinding CreateProbeBinding(PanelTarget target, IEnumerable<PanelPortBinding> reservedBindings)
+    {
+        var core = PanelPortConfiguration.Cores.FirstOrDefault(target.Supports);
+        if (core == default)
+        {
+            throw new InvalidDataException($"「{target.Name}」没有可用于测试的内核。");
+        }
+        return new PanelPortBinding(AllocateAuxiliaryPort(reservedBindings), target.Id, core);
+    }
+
+    public static int AllocateAuxiliaryPort(IEnumerable<PanelPortBinding> reservedBindings)
+    {
+        var unavailable = MainPorts();
+        unavailable.UnionWith(reservedBindings.Select(binding => binding.Port));
+        return Allocate(unavailable);
+    }
+
+    private static HashSet<int> MainPorts()
+    {
+        var app = AppManager.Instance;
+        var ports = Enum.GetValues<EInboundProtocol>().Select(app.GetLocalPort).ToHashSet();
+        ports.Add(10808);
+        ports.Add(app.StatePort);
+        ports.Add(app.StatePort2);
+        return ports;
+    }
+
+    private static int Allocate(HashSet<int> unavailable)
+    {
+        for (var attempt = 0; attempt < 64; attempt++)
+        {
+            try
+            {
+                using var tcp = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+                {
+                    ExclusiveAddressUse = true,
+                };
+                tcp.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                var port = ((IPEndPoint)tcp.LocalEndPoint!).Port;
+                if (!unavailable.Add(port))
+                {
+                    continue;
+                }
+                using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)
+                {
+                    ExclusiveAddressUse = true,
+                };
+                udp.Bind(new IPEndPoint(IPAddress.Loopback, port));
+                return port;
+            }
+            catch (SocketException)
+            {
+                // A TCP port chosen by Windows may already be occupied for UDP.
+            }
+        }
+        throw new InvalidDataException("找不到空闲的本地代理端口。");
+    }
+}

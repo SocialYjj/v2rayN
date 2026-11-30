@@ -584,7 +584,7 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
         return responseTime;
     }
 
-    private async Task<int> GetTcpingTime(string? url, int port, CancellationToken ct = default)
+    public static async Task<int> GetTcpingTime(string? url, int port, CancellationToken ct = default)
     {
         var responseTime = -1;
 

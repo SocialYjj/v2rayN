@@ -1,4 +1,5 @@
 using v2rayN.Manager;
+using v2rayN.Panel;
 using v2rayN.Views;
 
 namespace v2rayN;
@@ -21,7 +22,7 @@ public partial class App
     /// Open only one process
     /// </summary>
     /// <param name="e"></param>
-    protected override void OnStartup(StartupEventArgs e)
+    protected override async void OnStartup(StartupEventArgs e)
     {
         var exePathKey = Utils.GetMd5(Utils.GetExePath());
 
@@ -50,6 +51,15 @@ public partial class App
             .BuildApp();
 
         base.OnStartup(e);
+
+        try
+        {
+            await PanelPrimaryProfile.PrepareStoredPrimaryAsync();
+        }
+        catch (Exception error)
+        {
+            Logging.SaveLog(nameof(PanelPrimaryProfile), error);
+        }
 
         var mainWindowViewModel = new MainWindowViewModel();
         var viewFor = SimpleViewLocator.Instance.ResolveView(mainWindowViewModel);

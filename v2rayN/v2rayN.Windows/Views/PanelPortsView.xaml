@@ -1,0 +1,320 @@
+<UserControl
+    x:Class="v2rayN.Views.PanelPortsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
+    Loaded="LoadWorkspace">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="ShowSavedPort" />
+        <Style x:Key="PortSlot" TargetType="Grid">
+            <Setter Property="Height" Value="34" />
+        </Style>
+        <Style x:Key="PortActionButton" BasedOn="{StaticResource MaterialDesignFlatButton}" TargetType="Button">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="4,0" />
+        </Style>
+        <DataTemplate x:Key="MihomoGroupCell">
+            <Grid VerticalAlignment="Center">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock
+                    x:Name="groupLabel"
+                    Text="{Binding Label}"
+                    TextTrimming="CharacterEllipsis"
+                    ToolTip="{Binding ToolTip}" />
+                <Button
+                    x:Name="groupChoice"
+                    Height="20"
+                    Padding="2,0"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    AutomationProperties.Name="选择节点"
+                    Click="OpenMemberMenu"
+                    Style="{StaticResource PortActionButton}"
+                    ToolTip="{Binding ToolTip}"
+                    Visibility="Collapsed">
+                    <DockPanel>
+                        <TextBlock Margin="6,0,0,0" VerticalAlignment="Center" DockPanel.Dock="Right" Text="▾" />
+                        <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
+                    </DockPanel>
+                </Button>
+                <TextBlock
+                    x:Name="groupDetails"
+                    Grid.Row="1"
+                    FontSize="10"
+                    Opacity="0.72"
+                    Text="{Binding Details}"
+                    TextTrimming="CharacterEllipsis" />
+                <Button
+                    x:Name="stageStrategy"
+                    Grid.Row="1"
+                    Height="16"
+                    Padding="2,0"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    AutomationProperties.Name="链路阶段策略"
+                    Click="OpenStrategyMenu"
+                    Style="{StaticResource PortActionButton}"
+                    ToolTip="更改此节点池的策略"
+                    Visibility="Collapsed">
+                    <TextBlock FontSize="10" Text="{Binding Details}" TextTrimming="CharacterEllipsis" />
+                </Button>
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding CanChooseMember}" Value="True">
+                    <Setter TargetName="groupLabel" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="groupChoice" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Details}" Value="">
+                    <Setter TargetName="groupDetails" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding CanChangeStageStrategy}" Value="True">
+                    <Setter TargetName="groupDetails" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="stageStrategy" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </UserControl.Resources>
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,8">
+            <Button
+                Margin="8,0,0,0"
+                Click="StopPorts"
+                Content="停止全部"
+                DockPanel.Dock="Right"
+                Style="{StaticResource DefButton}" />
+            <Button
+                Margin="8,0,0,0"
+                Click="ApplyPorts"
+                Content="启动 / 应用全部"
+                DockPanel.Dock="Right"
+                Style="{StaticResource DefButton}" />
+            <Button
+                Margin="8,0,0,0"
+                Click="SyncSubscription"
+                Content="同步订阅"
+                DockPanel.Dock="Right"
+                Style="{StaticResource DefButton}" />
+            <PasswordBox
+                x:Name="subscriptionLink"
+                materialDesign:HintAssist.Hint="聚合面板订阅链接"
+                AutomationProperties.Name="聚合面板订阅链接"
+                ToolTip="首次输入链接，之后可留空刷新已保存的订阅。" />
+        </DockPanel>
+        <DockPanel Grid.Row="1" Margin="0,0,0,8">
+            <TabControl
+                x:Name="targetKind"
+                Margin="0,0,12,0"
+                AutomationProperties.Name="目标类型"
+                SelectedIndex="0"
+                SelectionChanged="ChangeTargetCategory">
+                <TabItem Header="单节点" Tag="node" />
+                <TabItem Header="节点池" Tag="pool" />
+                <TabItem Header="链式代理" Tag="chain" />
+                <TabItem Header="VPN Gate" Tag="vpngate" />
+            </TabControl>
+            <TextBox
+                x:Name="targetSearch"
+                materialDesign:HintAssist.Hint="搜索名称、协议或地址"
+                AutomationProperties.Name="搜索面板目标"
+                TextChanged="FilterTargets" />
+        </DockPanel>
+        <DataGrid
+            x:Name="targetList"
+            Grid.Row="2"
+            AutoGenerateColumns="False"
+            CanUserAddRows="False"
+            ContextMenuOpening="OpenTargetMenu"
+            EnableColumnVirtualization="True"
+            EnableRowVirtualization="True"
+            IsReadOnly="True"
+            PreviewKeyDown="HandleTargetShortcut"
+            SelectionMode="Extended"
+            SelectionUnit="FullRow">
+            <DataGrid.ContextMenu>
+                <ContextMenu Style="{StaticResource DefContextMenu}">
+                    <MenuItem x:Name="menuSetPrimary" Header="设为主节点" InputGestureText="Enter" Click="SetPrimary" />
+                    <MenuItem x:Name="menuViewNode" Header="查看节点配置" Click="OpenSelectedNode" />
+                    <Separator />
+                    <MenuItem x:Name="menuTcpLatency" Header="测试 TCP 延时" InputGestureText="Ctrl+O" Click="TestTcpLatency" />
+                    <MenuItem x:Name="menuProxyLatency" Header="测试真连接延时和 IP" InputGestureText="Ctrl+R" Click="TestProxyLatency" />
+                    <MenuItem x:Name="menuSpeed" Header="测试速度" InputGestureText="Ctrl+T" Click="TestSpeed" />
+                    <Separator />
+                    <MenuItem x:Name="menuAddPort" Header="新增本地端口" Click="AddPort" />
+                    <Separator />
+                    <MenuItem Header="复制节点名称" Click="CopyTargetNames" />
+                    <MenuItem x:Name="menuCopyEndpoints" Header="复制服务器地址和端口" Click="CopyTargetEndpoints" />
+                    <MenuItem x:Name="menuCopyProxy" Header="复制本地 SOCKS5 地址" Click="CopyLocalProxyAddresses" />
+                    <MenuItem Header="全选" InputGestureText="Ctrl+A" Click="SelectAllTargets" />
+                </ContextMenu>
+            </DataGrid.ContextMenu>
+            <DataGrid.Resources>
+                <Style BasedOn="{StaticResource MaterialDesignDataGridRow}" TargetType="DataGridRow">
+                    <EventSetter Event="MouseDoubleClick" Handler="OpenNodeFromRow" />
+                </Style>
+                <Style BasedOn="{StaticResource MaterialDesignDataGridCell}" TargetType="DataGridCell">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsActive}" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource MaterialDesign.Brush.Primary.Light}" />
+                            <Setter Property="Foreground" Value="Black" />
+                            <Setter Property="BorderBrush" Value="{DynamicResource MaterialDesign.Brush.Primary.Light}" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </DataGrid.Resources>
+            <DataGrid.Columns>
+                <DataGridTextColumn x:Name="protocolColumn" Header="协议" Binding="{Binding TypeLabel}" />
+                <DataGridTextColumn x:Name="nameColumn" Header="别名" Width="2*" MinWidth="140" Binding="{Binding Name}" />
+                <DataGridTextColumn x:Name="addressColumn" Header="地址" Width="*" MinWidth="110" Binding="{Binding Server}">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                            <Setter Property="ToolTip" Value="{Binding Server}" />
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn x:Name="remotePortColumn" Header="远端端口" Binding="{Binding RemotePort}" />
+                <DataGridTextColumn x:Name="transportColumn" Header="传输" Binding="{Binding Transport}" />
+                <DataGridTextColumn x:Name="tlsColumn" Header="TLS" Binding="{Binding Tls}" />
+                <DataGridTemplateColumn x:Name="strategyColumn" Header="策略" Width="96" CanUserSort="False" Visibility="Collapsed">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <Button
+                                HorizontalAlignment="Left"
+                                AutomationProperties.Name="节点池策略"
+                                Click="OpenStrategyMenu"
+                                DataContext="{Binding PoolMember}"
+                                IsEnabled="{Binding HasPools}"
+                                Style="{StaticResource PortActionButton}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding StrategyLabel}" />
+                                    <TextBlock Margin="4,0,0,0" Text="▾" />
+                                </StackPanel>
+                            </Button>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn x:Name="memberCountColumn" Header="成员" Binding="{Binding MemberCount}" Visibility="Collapsed" />
+                <DataGridTemplateColumn x:Name="poolMemberColumn" Header="当前节点" Width="2*" MinWidth="140" Visibility="Collapsed">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <ContentControl Content="{Binding PoolMember}" ContentTemplate="{StaticResource MihomoGroupCell}" />
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTemplateColumn x:Name="upstreamColumn" Header="前置" Width="2*" MinWidth="140" Visibility="Collapsed">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <ContentControl Content="{Binding Upstream}" ContentTemplate="{StaticResource MihomoGroupCell}" />
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTemplateColumn x:Name="landingColumn" Header="落地" Width="2*" MinWidth="140" Visibility="Collapsed">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <ContentControl Content="{Binding Landing}" ContentTemplate="{StaticResource MihomoGroupCell}" />
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="延时" Binding="{Binding Delay}" SortMemberPath="LatencyMs" />
+                <DataGridTextColumn Header="速度 (MB/s)" Binding="{Binding SpeedMbPerSecond, StringFormat={}{0:0.##}, TargetNullValue=—}" />
+                <DataGridTextColumn Header="IP 信息" Width="*" MinWidth="110" Binding="{Binding ExitDetails}">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                            <Setter Property="ToolTip" Value="{Binding ExitDetails}" />
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTemplateColumn Header="内核" Width="100" CanUserSort="False">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <ItemsControl ItemsSource="{Binding PortEditors}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Style="{StaticResource PortSlot}">
+                                            <TextBlock x:Name="fixedCore" VerticalAlignment="Center" Text="{Binding FixedCoreLabel}" />
+                                            <ComboBox
+                                                x:Name="corePicker"
+                                                VerticalAlignment="Center"
+                                                AutomationProperties.Name="端口内核"
+                                                DisplayMemberPath="Label"
+                                                IsEnabled="{Binding CanEdit}"
+                                                ItemsSource="{Binding CoreOptions}"
+                                                SelectedValue="{Binding SelectedCore, Mode=TwoWay}"
+                                                SelectedValuePath="Core"
+                                                SelectionChanged="ChangePortCore"
+                                                ToolTip="选择该端口使用的内核。监听中的端口可停止后编辑。"
+                                                Visibility="Collapsed" />
+                                        </Grid>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding HasCoreChoice}" Value="True">
+                                                <Setter TargetName="fixedCore" Property="Visibility" Value="Collapsed" />
+                                                <Setter TargetName="corePicker" Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTemplateColumn x:Name="localPortsColumn" Header="本地端口" Width="150" CanUserSort="False">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <ItemsControl ItemsSource="{Binding PortEditors}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Style="{StaticResource PortSlot}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="64" />
+                                                <ColumnDefinition Width="42" />
+                                                <ColumnDefinition Width="24" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox
+                                                Padding="2,0"
+                                                VerticalAlignment="Center"
+                                                materialDesign:TextFieldAssist.CharacterCounterVisibility="Collapsed"
+                                                AutomationProperties.Name="本地端口"
+                                                IsEnabled="{Binding CanEdit}"
+                                                MaxLength="5"
+                                                PreviewKeyDown="HandlePortEditorKey"
+                                                Text="{Binding PortText, UpdateSourceTrigger=PropertyChanged}"
+                                                ToolTip="{Binding PortEditingHint}" />
+                                            <Button
+                                                Grid.Column="1"
+                                                Click="TogglePort"
+                                                Content="{Binding ListenerAction}"
+                                                IsEnabled="{Binding CanToggle}"
+                                                Style="{StaticResource PortActionButton}"
+                                                ToolTip="{Binding ListenerStatus}" />
+                                            <Button
+                                                Grid.Column="2"
+                                                AutomationProperties.Name="删除端口绑定"
+                                                Click="RemovePort"
+                                                Content="×"
+                                                IsEnabled="{Binding CanRemove}"
+                                                Style="{StaticResource PortActionButton}"
+                                                ToolTip="删除端口绑定"
+                                                Visibility="{Binding ShowRemove, Converter={StaticResource ShowSavedPort}}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+            </DataGrid.Columns>
+        </DataGrid>
+        <TextBlock x:Name="statusText" Grid.Row="3" Margin="0,8,0,0" TextWrapping="Wrap" />
+    </Grid>
+</UserControl>

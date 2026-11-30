@@ -140,6 +140,12 @@
                             </MenuItem>
                         </Menu>
                         <Separator />
+                        <Button
+                            x:Name="btnPanelPorts"
+                            Margin="{StaticResource MarginLeftRight8}"
+                            Click="TogglePanelPorts"
+                            Content="聚合面板"
+                            Style="{StaticResource DefButton}" />
                         <Menu Margin="0,1" Style="{StaticResource ToolbarMenu}">
                             <MenuItem Padding="{StaticResource MarginLeftRight8}" AutomationProperties.Name="{x:Static resx:ResUI.menuSubscription}">
                                 <MenuItem.Header>
@@ -335,6 +341,7 @@
                 <ContentControl x:Name="contentStatusBarView" DockPanel.Dock="Bottom" />
 
                 <Grid>
+                    <Grid x:Name="nativeWorkspace">
                     <Grid x:Name="gridMain" Visibility="Collapsed">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="1*" />
@@ -453,6 +460,8 @@
                             </TabItem>
                         </TabControl>
                     </Grid>
+                    </Grid>
+                    <ContentControl x:Name="panelPortsHost" Visibility="Collapsed" />
                     <materialDesign:Snackbar x:Name="MainSnackbar" MessageQueue="{materialDesign:MessageQueue}" />
                 </Grid>
             </DockPanel>

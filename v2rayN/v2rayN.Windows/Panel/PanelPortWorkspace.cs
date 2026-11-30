@@ -1,0 +1,69 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using ServiceLib.Services.Panel;
+
+namespace v2rayN.Panel;
+
+public sealed record PanelPortWorkspace
+{
+    public required string Link { get; init; }
+    public required PanelSnapshot Snapshot { get; init; }
+    public required List<PanelPortBinding> Bindings { get; init; }
+    public Dictionary<string, PanelPoolPreference> PoolPreferences { get; init; } = new(StringComparer.Ordinal);
+
+    internal PanelPortWorkspace WithPoolPreference(string groupName, PanelPoolPreference preference)
+    {
+        var preferences = new Dictionary<string, PanelPoolPreference>(PoolPreferences, StringComparer.Ordinal);
+        if (preference is { Strategy: null, Member: null })
+        {
+            preferences.Remove(groupName);
+        }
+        else
+        {
+            preferences[groupName] = preference;
+        }
+        return this with { PoolPreferences = preferences };
+    }
+
+    private static string StatePath => Utils.GetConfigPath("panel-ports.dpapi");
+
+    public static async Task<PanelPortWorkspace?> LoadAsync()
+    {
+        try
+        {
+            var encrypted = await File.ReadAllBytesAsync(StatePath).ConfigureAwait(false);
+            var clear = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
+            try
+            {
+                return JsonSerializer.Deserialize<PanelPortWorkspace>(clear, PanelSubscription.JsonFormat)
+                    ?? throw new InvalidDataException("本地面板配置为空。");
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(clear);
+            }
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    public async Task SaveAsync()
+    {
+        var clear = JsonSerializer.SerializeToUtf8Bytes(this, PanelSubscription.JsonFormat);
+        var path = StatePath;
+        var staged = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            var encrypted = ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser);
+            await File.WriteAllBytesAsync(staged, encrypted).ConfigureAwait(false);
+            File.Move(staged, path, overwrite: true);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(clear);
+            File.Delete(staged);
+        }
+    }
+}

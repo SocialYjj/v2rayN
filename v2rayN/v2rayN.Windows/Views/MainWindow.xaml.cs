@@ -1,8 +1,10 @@
 using System.Windows.Controls;
 using System.Windows.Media;
 using MaterialDesignThemes.Wpf;
+using ServiceLib.Services.Panel;
 using v2rayN.Base;
 using v2rayN.Manager;
+using v2rayN.Panel;
 
 namespace v2rayN.Views;
 
@@ -21,6 +23,7 @@ public partial class MainWindow
         ThreadPool.RegisterWaitForSingleObject(App.ProgramStarted, OnProgramStarted, null, -1, false);
 
         App.Current.SessionEnding += Current_SessionEnding;
+        App.Current.Exit += (_, _) => (panelPortsHost.Content as PanelPortsView)?.Dispose();
         Closing += MainWindow_Closing;
         PreviewKeyDown += MainWindow_PreviewKeyDown;
         menuSettingsSetUWP.Click += MenuSettingsSetUWP_Click;
@@ -160,6 +163,27 @@ public partial class MainWindow
 
     #region Event
 
+    private void TogglePanelPorts(object sender, RoutedEventArgs e)
+    {
+        var show = panelPortsHost.Visibility != Visibility.Visible;
+        if (show)
+        {
+            panelPortsHost.Content ??= new PanelPortsView(ActivatePanelPrimaryAsync);
+        }
+        panelPortsHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        nativeWorkspace.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        btnPanelPorts.Content = show ? "返回节点列表" : "聚合面板";
+    }
+
+    private async Task ActivatePanelPrimaryAsync(string link, PanelTarget target)
+    {
+        var viewModel = ViewModel ?? throw new InvalidOperationException();
+        var profile = await PanelPrimaryProfile.SaveAsync(link, target);
+        await ConfigTextHandler.SetDefaultServerIndex(profile.IndexId);
+        await viewModel.ProfilesViewModel.RefreshServers();
+        await viewModel.Reload();
+    }
+
     private void OnProgramStarted(object state, bool timeout)
     {
         Application.Current?.Dispatcher.Invoke(() =>
@@ -216,7 +240,7 @@ public partial class MainWindow
             switch (e.Key)
             {
                 case Key.V:
-                    if (Keyboard.FocusedElement is TextBox)
+                    if (Keyboard.FocusedElement is TextBox or PasswordBox)
                     {
                         return;
                     }

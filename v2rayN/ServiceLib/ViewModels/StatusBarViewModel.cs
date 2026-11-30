@@ -273,6 +273,11 @@ public partial class StatusBarViewModel : MyReactiveObject
         await TestServerAvailabilitySub(ResUI.Speedtesting);
 
         var result = await Task.Run(ConnectionHandler.RunAvailabilityCheck);
+        if (_config.IndexId != item.IndexId || (item.ConfigType == EConfigType.Outbound
+            && (await ConfigDbQuery.GetProfileItem(item.IndexId))?.Address != item.Address))
+        {
+            return null;
+        }
         var msg = string.Format(ResUI.TestMeOutput, result.Time, result.Ip);
 
         var ip = result.GetValidIp();
