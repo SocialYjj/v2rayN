@@ -1,0 +1,132 @@
+name: Release customized v2rayN for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['*-panel.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: panel-windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Test service library
+    if: github.ref_type == 'tag' && contains(github.ref_name, '-panel.')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.x'
+          dotnet-quality: ga
+      - name: Run unit tests
+        run: dotnet test --project ./v2rayN/ServiceLib.Tests -c Release
+
+  build:
+    needs: test
+    uses: ./.github/workflows/build.yml
+    with:
+      target: windows
+      project: ./v2rayN.Windows/v2rayN.Windows.csproj
+
+  package:
+    name: Package Windows ${{ matrix.arch }}
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            archive_arch: '64'
+          - arch: arm64
+            archive_arch: arm64
+    env:
+      # Use the upstream core bundle with Mihomo, NaïveProxy and routing files.
+      CORE_BUNDLE_REVISION: f65f788cd1018501a719225a0abad993315604b5
+      ARCHIVE_FOLDER: v2rayN-windows-${{ matrix.archive_arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download compiled Windows application
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.arch }}
+          path: ${{ env.ARCHIVE_FOLDER }}
+      - name: Bundle upstream binaries and create ZIP
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://raw.githubusercontent.com/2dust/v2rayN-core-bin/$CORE_BUNDLE_REVISION/$ARCHIVE_FOLDER.zip" \
+            --output "$ARCHIVE_FOLDER.zip"
+          cp LICENSE "$ARCHIVE_FOLDER/LICENSE"
+          7z a -tZip "$ARCHIVE_FOLDER.zip" "$ARCHIVE_FOLDER" -mx1
+          7z t "$ARCHIVE_FOLDER.zip"
+      - name: Verify archive layout
+        run: |
+          python3 - "$ARCHIVE_FOLDER" <<'PYTHON'
+          from pathlib import PurePosixPath
+          import sys
+          from zipfile import ZipFile
+
+          archive_folder = sys.argv[1]
+          required_files = {
+              "v2rayN.exe",
+              "AmazTool.exe",
+              "LICENSE",
+              "bin/xray/xray.exe",
+              "bin/sing_box/sing-box.exe",
+              "bin/sing_box/libcronet.dll",
+              "bin/mihomo/mihomo.exe",
+              "bin/geoip.dat",
+              "bin/geosite.dat",
+          }
+          with ZipFile(archive_folder + ".zip") as archive:
+              member_paths = {PurePosixPath(member.filename) for member in archive.infolist()}
+              if any(path.parts[0] != archive_folder or ".." in path.parts for path in member_paths):
+                  raise SystemExit("Unexpected ZIP layout.")
+              packaged_files = {str(path.relative_to(archive_folder)) for path in member_paths}
+              missing_files = sorted(required_files - packaged_files)
+              if missing_files:
+                  raise SystemExit("Missing ZIP files: " + ", ".join(missing_files))
+              if any(part.lower() in {"guiconfigs", "guilogs", "guitemp"} for path in member_paths for part in path.parts):
+                  raise SystemExit("The ZIP contains local application state.")
+          PYTHON
+      - name: Upload release ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: panel-windows-${{ matrix.arch }}
+          path: ${{ env.ARCHIVE_FOLDER }}.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish Windows ZIPs to GitHub Releases
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: panel-windows-*
+          merge-multiple: true
+          path: release
+      - name: Create Release with verified Windows assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" \
+            release/v2rayN-windows-64.zip \
+            release/v2rayN-windows-arm64.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "Release v$GITHUB_REF_NAME" \
+            --generate-notes
