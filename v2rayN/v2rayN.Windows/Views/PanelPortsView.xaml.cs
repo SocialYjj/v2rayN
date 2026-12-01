@@ -33,7 +33,7 @@ public partial class PanelPortsView : UserControl, IDisposable
         get
         {
             var primaryIndex = ConfigTextHandler.Config.IndexId;
-            return primaryIndex == PanelPrimaryProfile.ManagedIndexId ? _managedPrimaryKey : primaryIndex;
+            return primaryIndex == PanelTargetIdentity.ManagedProfileId ? _managedPrimaryKey : primaryIndex;
         }
     }
 
@@ -221,7 +221,7 @@ public partial class PanelPortsView : UserControl, IDisposable
         {
             var binding = editor.ReadBinding();
             await PersistBindingAsync(workspace, editor, binding);
-            _runtime ??= new PanelPortRuntime();
+            _runtime ??= new PanelPortRuntime(PanelTrafficLedger.Instance);
             await Task.Run(() => _runtime.StartBindingAsync(workspace, binding, _lifetime.Token));
             return $"端口 {binding.Port} 已监听。";
         });
@@ -527,7 +527,7 @@ public partial class PanelPortsView : UserControl, IDisposable
     private Task StartConfiguredPortsAsync(PanelPortWorkspace workspace) =>
         RunOperationAsync("正在校验并启动本地端口…", async () =>
         {
-            _runtime ??= new PanelPortRuntime();
+            _runtime ??= new PanelPortRuntime(PanelTrafficLedger.Instance);
             await Task.Run(() => _runtime.ApplyAsync(workspace, workspace.Bindings, _lifetime.Token));
             var active = _runtime.ActiveBindings;
             return $"{active.Count} 个 SOCKS5 端口已监听 127.0.0.1，使用 {active.Select(binding => binding.Core).Distinct().Count()} 种内核。";
@@ -592,7 +592,7 @@ public partial class PanelPortsView : UserControl, IDisposable
             {
                 var target = layout.Target;
                 var row = new TargetRow(target.Id, target, bindings[target.Id],
-                    PanelPrimaryProfile.TargetKey(endpoint, target.Id), layout);
+                    PanelTargetIdentity.ForTarget(endpoint, target.Id), layout);
                 foreach (var transit in layout.AttachedTransitTargets)
                 {
                     foreach (var binding in bindings[transit.Id].OrderBy(binding => binding.Port))
@@ -657,6 +657,9 @@ public partial class PanelPortsView : UserControl, IDisposable
         addressColumn.Visibility = remotePortColumn.Visibility = transportColumn.Visibility = Show(single || vpnGate);
         strategyColumn.Visibility = memberCountColumn.Visibility = poolMemberColumn.Visibility = Show(pool);
         upstreamColumn.Visibility = landingColumn.Visibility = Show(chain);
+        todayUploadColumn.Visibility = todayDownloadColumn.Visibility
+            = totalUploadColumn.Visibility = totalDownloadColumn.Visibility
+            = Show(ConfigTextHandler.Config.GuiItem.EnableStatistics);
         nameColumn.Header = category switch
         {
             "pool" => "池名",
@@ -675,6 +678,7 @@ public partial class PanelPortsView : UserControl, IDisposable
         }
         var active = (_runtime?.ActiveBindings ?? []).ToHashSet();
         var primaryKey = ActivePrimaryTargetKey;
+        var traffic = PanelTrafficLedger.Instance.ReadCurrent();
         foreach (var row in _targets)
         {
             if (row.UpdateActive(active))
@@ -682,6 +686,10 @@ public partial class PanelPortsView : UserControl, IDisposable
                 row.UpdateMihomoGroups(_poolSettings, row.IsMihomoListening ? _liveGroups : GroupCell.NoGroups);
             }
             row.MarkPrimary(primaryKey);
+            if (row.PrimaryTargetKey is { } targetKey)
+            {
+                row.UpdateTraffic(traffic.GetValueOrDefault(targetKey));
+            }
         }
     }
 
@@ -727,6 +735,7 @@ public partial class PanelPortsView : UserControl, IDisposable
         private int? _testedLatencyMs;
         private double? _testedSpeed;
         private string? _testedExitDetails;
+        public PanelTrafficTotals Traffic { get; private set; }
         public TargetRow(string id, PanelTarget? target, IEnumerable<PanelPortBinding> bindings, string? primaryTargetKey,
             PanelRouteLayout? layout = null)
         {
@@ -780,6 +789,10 @@ public partial class PanelPortsView : UserControl, IDisposable
         };
         public double? SpeedMbPerSecond => _testedSpeed ?? Target?.SpeedMbPerSecond;
         public string DownloadSpeed => _testedSpeed is <= 0 ? "失败" : SpeedMbPerSecond?.ToString("0.##") ?? "—";
+        public string TodayUpload => FormatTraffic(Traffic.TodayUpload);
+        public string TodayDownload => FormatTraffic(Traffic.TodayDownload);
+        public string TotalUpload => FormatTraffic(Traffic.TotalUpload);
+        public string TotalDownload => FormatTraffic(Traffic.TotalDownload);
         public string ExitDetails => _testedExitDetails ?? SnapshotExitDetails;
         private string SnapshotExitDetails => Target?.ExitIp is not { Length: > 0 } ip
             ? "—"
@@ -829,6 +842,27 @@ public partial class PanelPortsView : UserControl, IDisposable
             _testedExitDetails = exitDetails;
             NotifyPropertyChanged(nameof(ExitDetails));
         }
+
+        public void UpdateTraffic(PanelTrafficTotals traffic)
+        {
+            if (Traffic == traffic)
+            {
+                return;
+            }
+            Traffic = traffic;
+            NotifyPropertyChanged(nameof(Traffic));
+            NotifyPropertyChanged(nameof(TodayUpload));
+            NotifyPropertyChanged(nameof(TodayDownload));
+            NotifyPropertyChanged(nameof(TotalUpload));
+            NotifyPropertyChanged(nameof(TotalDownload));
+        }
+
+        private static string FormatTraffic(long bytes) => bytes switch
+        {
+            < 1024 => $"{bytes} B",
+            < 1024 * 1024 => $"{bytes / 1024d:0.0} KB",
+            _ => Utils.HumanFy(bytes / 1024),
+        };
 
         public bool UpdateActive(IReadOnlySet<PanelPortBinding> active)
         {

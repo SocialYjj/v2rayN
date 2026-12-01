@@ -235,6 +235,10 @@
                 </DataGridTemplateColumn>
                 <DataGridTextColumn Header="延时" Binding="{Binding Delay}" SortMemberPath="LatencyMs" />
                 <DataGridTextColumn Header="速度 (MB/s)" Binding="{Binding DownloadSpeed}" SortMemberPath="SpeedMbPerSecond" />
+                <DataGridTextColumn x:Name="todayUploadColumn" Header="今日上传" Binding="{Binding TodayUpload}" SortMemberPath="Traffic.TodayUpload" />
+                <DataGridTextColumn x:Name="todayDownloadColumn" Header="今日下载" Binding="{Binding TodayDownload}" SortMemberPath="Traffic.TodayDownload" />
+                <DataGridTextColumn x:Name="totalUploadColumn" Header="总上传" Binding="{Binding TotalUpload}" SortMemberPath="Traffic.TotalUpload" />
+                <DataGridTextColumn x:Name="totalDownloadColumn" Header="总下载" Binding="{Binding TotalDownload}" SortMemberPath="Traffic.TotalDownload" />
                 <DataGridTextColumn Header="IP 信息" Width="*" MinWidth="110" Binding="{Binding ExitDetails}">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">

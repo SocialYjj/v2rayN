@@ -1,3 +1,5 @@
+using ServiceLib.Services.Panel;
+
 namespace ServiceLib.Manager;
 
 /// <summary>
@@ -14,6 +16,7 @@ public class CoreManager
 
     private ProcessService? _processService;
     private ProcessService? _processPreService;
+    private PanelPrimaryTraffic? _panelPrimaryTraffic;
     private bool _linuxSudo = false;
     private Func<bool, string, Task>? _updateFunc;
     private const string _tag = "CoreHandler";
@@ -96,6 +99,7 @@ public class CoreManager
             return;
         }
 
+        _panelPrimaryTraffic = PanelPrimaryTraffic.Start(node, mainContext.RunCoreType);
         await WaitForProxyPort(preContext);
         if (!await CoreStartPreService(preContext))
         {
@@ -158,6 +162,17 @@ public class CoreManager
     {
         try
         {
+            if (Interlocked.Exchange(ref _panelPrimaryTraffic, null) is { } traffic)
+            {
+                try
+                {
+                    await traffic.FinishAsync();
+                }
+                catch (Exception error)
+                {
+                    Logging.SaveLog(nameof(PanelPrimaryTraffic), error);
+                }
+            }
             if (_linuxSudo)
             {
                 await CoreAdminManager.Instance.KillProcessAsLinuxSudo();

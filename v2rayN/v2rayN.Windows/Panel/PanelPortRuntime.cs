@@ -5,7 +5,7 @@ using ServiceLib.Services.Panel;
 
 namespace v2rayN.Panel;
 
-internal sealed class PanelPortRuntime : IDisposable
+internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDisposable
 {
     private readonly WindowsJobService _job = new();
     private Dictionary<ECoreType, RunningCore> _running = [];
@@ -120,7 +120,9 @@ internal sealed class PanelPortRuntime : IDisposable
         }).ToArray();
         var replaced = changedCores.Where(previous.ContainsKey).Select(core => previous[core]).ToArray();
         var previouslyRunning = replaced.Where(core => core.IsRunning).ToHashSet();
-        var reusablePorts = previouslyRunning.SelectMany(core => core.Bindings).Select(binding => binding.Port).ToHashSet();
+        var reusablePorts = previouslyRunning.SelectMany(core => core.Bindings).Select(binding => binding.Port)
+            .Concat(replaced.SelectMany(core => core.MeteredPorts)).ToHashSet();
+        var reservedPorts = bindings.Concat(ActiveBindings).ToList();
         var prepared = new Dictionary<ECoreType, RunningCore>();
         try
         {
@@ -141,13 +143,29 @@ internal sealed class PanelPortRuntime : IDisposable
                     throw new InvalidDataException($"请在 v2rayN 更新菜单安装 {PanelPortConfiguration.CoreLabel(core)} 内核。");
                 }
                 var coreBindings = bindingsByCore[core].OrderBy(binding => binding.Port).ToArray();
-                var selections = core == ECoreType.mihomo && snapshot.Mihomo.ProxyGroups.Count > 0
-                    ? new PanelMihomoSelections(PanelLocalPorts.AllocateAuxiliaryPort(bindings.Concat(ActiveBindings)))
-                    : null;
+                var engineBindings = coreBindings;
+                var engineConfiguration = configuration;
+                if (traffic is { IsInitialized: true })
+                {
+                    engineBindings = coreBindings.Select(binding =>
+                    {
+                        var engineBinding = binding with { Port = PanelLocalPorts.AllocateAuxiliaryPort(reservedPorts) };
+                        reservedPorts.Add(engineBinding);
+                        return engineBinding;
+                    }).ToArray();
+                    engineConfiguration = PanelPortConfiguration.Build(snapshot, engineBindings).Single();
+                }
+                PanelMihomoSelections? selections = null;
+                if (core == ECoreType.mihomo && snapshot.Mihomo.ProxyGroups.Count > 0)
+                {
+                    var controllerPort = PanelLocalPorts.AllocateAuxiliaryPort(reservedPorts);
+                    reservedPorts.Add(coreBindings[0] with { Port = controllerPort });
+                    selections = new PanelMihomoSelections(controllerPort);
+                }
                 var launch = new RunningCore(Directory.CreateTempSubdirectory("v2rayn-panel-"), workspace,
-                    coreBindings, configuration, coreInfo, executable, selections);
+                    coreBindings, configuration, engineBindings, coreInfo, executable, selections);
                 prepared.Add(core, launch);
-                var contents = selections?.ConfigureController(configuration.Contents) ?? configuration.Contents;
+                var contents = selections?.ConfigureController(engineConfiguration.Contents) ?? engineConfiguration.Contents;
                 await File.WriteAllTextAsync(launch.ConfigPath, contents, cancellationToken).ConfigureAwait(false);
                 await ValidateCoreAsync(launch, cancellationToken).ConfigureAwait(false);
             }
@@ -237,9 +255,9 @@ internal sealed class PanelPortRuntime : IDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         var core = launch.Configuration.Core;
-        foreach (var port in launch.Configuration.Ports)
+        foreach (var binding in launch.EngineBindings)
         {
-            CheckPort(port);
+            CheckPort(binding.Port);
         }
         var directory = launch.Directory.FullName;
         var args = core == ECoreType.mihomo
@@ -257,7 +275,7 @@ internal sealed class PanelPortRuntime : IDisposable
             }
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             startup.CancelAfter(TimeSpan.FromSeconds(6));
-            await Task.WhenAll(launch.Configuration.Ports.Select(port => WaitForSocksAsync(port, process, startup.Token)))
+            await Task.WhenAll(launch.EngineBindings.Select(binding => WaitForSocksAsync(binding.Port, process, startup.Token)))
                 .ConfigureAwait(false);
             if (launch.MihomoSelections is { } controller)
             {
@@ -278,16 +296,22 @@ internal sealed class PanelPortRuntime : IDisposable
                     }
                 }
             }
+            if (traffic is { IsInitialized: true })
+            {
+                launch.StartTrafficListeners(traffic);
+            }
             launch.Process = process;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             process.Dispose();
+            await launch.StopTrafficListenersAsync().ConfigureAwait(false);
             throw new InvalidDataException($"{PanelPortConfiguration.CoreLabel(core)} 的端口未能开始监听。");
         }
         catch
         {
             process.Dispose();
+            await launch.StopTrafficListenersAsync().ConfigureAwait(false);
             throw;
         }
     }
@@ -390,18 +414,22 @@ internal sealed class PanelPortRuntime : IDisposable
         _running = [];
         foreach (var core in running.Values)
         {
+            core.StopTrafficListenersAsync().GetAwaiter().GetResult();
             core.Process?.Dispose();
             core.DeleteFiles();
         }
     }
 
     private sealed class RunningCore(DirectoryInfo directory, PanelPortWorkspace workspace,
-        IReadOnlyList<PanelPortBinding> bindings, PanelCoreConfiguration configuration, CoreInfo coreInfo, string executable,
+        IReadOnlyList<PanelPortBinding> bindings, PanelCoreConfiguration configuration,
+        IReadOnlyList<PanelPortBinding> engineBindings, CoreInfo coreInfo, string executable,
         PanelMihomoSelections? mihomoSelections)
     {
+        private readonly List<PanelSocksListener> _trafficListeners = [];
         public DirectoryInfo Directory { get; } = directory;
         public PanelPortWorkspace Workspace { get; set; } = workspace;
         public IReadOnlyList<PanelPortBinding> Bindings { get; } = bindings;
+        public IReadOnlyList<PanelPortBinding> EngineBindings { get; } = engineBindings;
         public PanelCoreConfiguration Configuration { get; } = configuration;
         public CoreInfo CoreInfo { get; } = coreInfo;
         public string Executable { get; } = executable;
@@ -410,9 +438,31 @@ internal sealed class PanelPortRuntime : IDisposable
             configuration.Core == ECoreType.mihomo ? "config.yaml" : "config.json");
         public ProcessService? Process { get; set; }
         public bool IsRunning => Process is { HasExited: false };
+        public IEnumerable<int> MeteredPorts => _trafficListeners.Select(listener => listener.Port);
+
+        public void StartTrafficListeners(PanelTrafficLedger ledger)
+        {
+            var endpoint = PanelSubscription.FromLink(Workspace.Link).Endpoint;
+            foreach (var (binding, engineBinding) in Bindings.Zip(EngineBindings))
+            {
+                var targetKey = PanelTargetIdentity.ForTarget(endpoint, binding.TargetId);
+                _trafficListeners.Add(new PanelSocksListener(binding.Port, engineBinding.Port,
+                    (uploaded, downloaded) => ledger.Record(targetKey, uploaded, downloaded)));
+            }
+        }
+
+        public async Task StopTrafficListenersAsync()
+        {
+            foreach (var listener in _trafficListeners)
+            {
+                await listener.DisposeAsync().ConfigureAwait(false);
+            }
+            _trafficListeners.Clear();
+        }
 
         public async Task StopAsync()
         {
+            await StopTrafficListenersAsync().ConfigureAwait(false);
             if (Process is not { } process)
             {
                 return;

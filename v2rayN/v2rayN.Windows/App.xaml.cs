@@ -1,3 +1,4 @@
+using ServiceLib.Services.Panel;
 using v2rayN.Manager;
 using v2rayN.Panel;
 using v2rayN.Views;
@@ -10,6 +11,7 @@ namespace v2rayN;
 public partial class App
 {
     public static EventWaitHandle ProgramStarted;
+    private readonly CancellationTokenSource _trafficPersistence = new();
 
     public App()
     {
@@ -59,6 +61,19 @@ public partial class App
             .BuildApp();
 
         base.OnStartup(e);
+
+        if (ConfigTextHandler.Config.GuiItem.EnableStatistics)
+        {
+            try
+            {
+                await PanelTrafficLedger.Instance.InitializeAsync();
+                _ = PanelTrafficLedger.Instance.SavePeriodicallyAsync(_trafficPersistence.Token);
+            }
+            catch (Exception error)
+            {
+                Logging.SaveLog(nameof(PanelTrafficLedger), error);
+            }
+        }
 
         try
         {
@@ -122,7 +137,20 @@ public partial class App
     protected override void OnExit(ExitEventArgs e)
     {
         Logging.SaveLog("OnExit");
+        _trafficPersistence.Cancel();
         base.OnExit(e);
+        if (PanelTrafficLedger.Instance.IsInitialized)
+        {
+            try
+            {
+                PanelTrafficLedger.Instance.SaveAsync().GetAwaiter().GetResult();
+            }
+            catch (Exception error)
+            {
+                Logging.SaveLog(nameof(PanelTrafficLedger), error);
+            }
+        }
+        _trafficPersistence.Dispose();
         Process.GetCurrentProcess().Kill();
     }
 }
