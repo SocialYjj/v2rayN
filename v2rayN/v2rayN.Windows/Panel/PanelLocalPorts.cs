@@ -18,14 +18,26 @@ internal static class PanelLocalPorts
         }
     }
 
-    public static PanelPortBinding CreateProbeBinding(PanelTarget target, IEnumerable<PanelPortBinding> reservedBindings)
+    public static IReadOnlyList<PanelPortBinding> CreateProbeBindings(
+        IEnumerable<PanelTarget> targets, IEnumerable<PanelPortBinding> reservedBindings)
     {
-        var core = PanelPortConfiguration.Cores.FirstOrDefault(target.Supports);
-        if (core == default)
+        var installedCores = PanelPortConfiguration.Cores.Where(core =>
         {
-            throw new InvalidDataException($"「{target.Name}」没有可用于测试的内核。");
+            var manager = CoreInfoManager.Instance;
+            return !string.IsNullOrEmpty(manager.GetCoreExecFile(manager.GetCoreInfo(core), out _));
+        }).ToArray();
+        var unavailable = MainPorts();
+        unavailable.UnionWith(reservedBindings.Select(binding => binding.Port));
+        var bindings = new List<PanelPortBinding>();
+        foreach (var target in targets)
+        {
+            var core = installedCores.FirstOrDefault(target.Supports);
+            if (core != default)
+            {
+                bindings.Add(new PanelPortBinding(Allocate(unavailable), target.Id, core));
+            }
         }
-        return new PanelPortBinding(AllocateAuxiliaryPort(reservedBindings), target.Id, core);
+        return bindings;
     }
 
     public static int AllocateAuxiliaryPort(IEnumerable<PanelPortBinding> reservedBindings)

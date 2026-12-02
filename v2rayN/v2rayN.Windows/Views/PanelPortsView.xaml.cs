@@ -1,11 +1,7 @@
 using System.Collections.ObjectModel;
-using System.Net;
-using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows.Controls;
-using ServiceLib.Helper;
-using ServiceLib.Services;
 using ServiceLib.Services.Panel;
 using v2rayN.Panel;
 
@@ -15,10 +11,12 @@ public partial class PanelPortsView : UserControl, IDisposable
 {
     private readonly CancellationTokenSource _lifetime = new();
     private readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly DispatcherTimer _searchTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(160) };
     private readonly Func<string, PanelTarget, Task> _activatePrimary;
     private PanelPortWorkspace? _workspace;
     private PanelPortRuntime? _runtime;
     private List<TargetRow> _targets = [];
+    private List<TargetRow> _visibleTargets = [];
     private string? _managedPrimaryKey;
     private int _operationVersion;
     private Task? _workspaceLoad;
@@ -41,7 +39,8 @@ public partial class PanelPortsView : UserControl, IDisposable
     {
         _activatePrimary = activatePrimary;
         InitializeComponent();
-        FilterTargets(this, new RoutedEventArgs());
+        _searchTimer.Tick += (_, _) => FilterTargets();
+        FilterTargets();
         statusText.Text = "导入聚合面板订阅可查看目标并设置本地端口。";
         _statusTimer.Tick += async (_, _) =>
         {
@@ -145,7 +144,7 @@ public partial class PanelPortsView : UserControl, IDisposable
 
     private void AddPort(object sender, RoutedEventArgs e)
     {
-        if (SelectedRow is not { CoreOptions.Count: > 0 } row)
+        if (_busy || SelectedRow is not { CoreOptions.Count: > 0 } row)
         {
             return;
         }
@@ -262,7 +261,7 @@ public partial class PanelPortsView : UserControl, IDisposable
 
     private Task SetSelectedPrimaryAsync()
     {
-        if (_workspace is not { } workspace || SelectedRow is not { Target: { } target } row)
+        if (_busy || _workspace is not { } workspace || SelectedRow is not { Target: { } target } row)
         {
             return Task.CompletedTask;
         }
@@ -294,6 +293,7 @@ public partial class PanelPortsView : UserControl, IDisposable
             (ModifierKeys.Control, Key.O) => TestSelectedTcpLatencyAsync(),
             (ModifierKeys.Control, Key.R) => TestSelectedProxyLatencyAsync(),
             (ModifierKeys.Control, Key.T) => TestSelectedSpeedAsync(),
+            (ModifierKeys.Control, Key.I) => TestSelectedExitIpAsync(),
             _ => null,
         };
         if (operation is not null)
@@ -328,13 +328,14 @@ public partial class PanelPortsView : UserControl, IDisposable
         }
 
         var selected = SelectedRow;
-        var canTestProxy = selection.Any(row => row.CanTestProxy);
-        menuSetPrimary.IsEnabled = PanelPrimaryProfile.CoreFor(selected?.Target) is not null;
+        var canTestProxy = !_busy && selection.Any(row => row.CanTestProxy);
+        menuSetPrimary.IsEnabled = !_busy && PanelPrimaryProfile.CoreFor(selected?.Target) is not null;
         menuViewNode.Visibility = selected is { Category: "node", Target: not null } ? Visibility.Visible : Visibility.Collapsed;
-        menuTcpLatency.IsEnabled = selection.Any(row => row.CanTestTcp);
+        menuTcpLatency.IsEnabled = !_busy && selection.Any(row => row.CanTestTcp);
         menuProxyLatency.IsEnabled = canTestProxy;
         menuSpeed.IsEnabled = canTestProxy;
-        menuAddPort.IsEnabled = selected is { CoreOptions.Count: > 0 };
+        menuExitIp.IsEnabled = canTestProxy;
+        menuAddPort.IsEnabled = !_busy && selected is { CoreOptions.Count: > 0 };
         menuCopyEndpoints.IsEnabled = selection.Any(row => row.ServerEndpoint is not null);
         menuCopyProxy.IsEnabled = selection.Any(row => row.ListeningProxyAddresses.Any());
     }
@@ -351,146 +352,6 @@ public partial class PanelPortsView : UserControl, IDisposable
     private void CopyLocalProxyAddresses(object sender, RoutedEventArgs e) =>
         WindowsUtils.SetClipboardData(string.Join(Environment.NewLine,
             targetList.SelectedItems.Cast<TargetRow>().SelectMany(row => row.ListeningProxyAddresses)));
-
-    private async void TestTcpLatency(object sender, RoutedEventArgs e) => await TestSelectedTcpLatencyAsync();
-
-    private Task TestSelectedTcpLatencyAsync() => TestSelectedTargetsAsync("TCP 延时", row => row.CanTestTcp,
-        async row =>
-        {
-            var latency = await SpeedtestService.GetTcpingTime(row.Server, row.RemotePort!.Value, _lifetime.Token);
-            row.RecordLatency(latency);
-            return new TargetMeasurement(latency >= 0, latency >= 0 ? $"TCP 延时 {latency} ms。" : "TCP 连接失败。");
-        }, row => row.RecordLatency(-1));
-
-    private async void TestProxyLatency(object sender, RoutedEventArgs e) => await TestSelectedProxyLatencyAsync();
-
-    private Task TestSelectedProxyLatencyAsync() =>
-        TestSelectedProxiesAsync("真连接延时和 IP", async (row, proxyPort) =>
-        {
-            var proxyHandler = HttpClientHelper.CreateProxySocketsHttpHandler(proxyPort);
-            proxyHandler.ConnectTimeout = Global.LocalFetch;
-            using var client = new HttpClient(proxyHandler);
-            var latency = await ConnectionHandler.GetRealPingTime(client, _lifetime.Token);
-            row.RecordLatency(latency);
-            var latencyLabel = latency < 0 ? "延时测试失败" : $"真连接延时 {latency} ms";
-            var exit = await PanelExitIpQuery.QueryAsync(proxyPort, _lifetime.Token);
-            if (exit is { Ip: { } address } && IPAddress.TryParse(address, out var parsedAddress))
-            {
-                var country = exit.Value.Country;
-                row.RecordExitDetails(string.IsNullOrWhiteSpace(country) || country == "unknown"
-                    ? parsedAddress.ToString()
-                    : $"{parsedAddress} · {country}");
-                return new TargetMeasurement(latency >= 0, $"{latencyLabel}，已更新出口 IP。");
-            }
-            row.RecordExitDetails("查询失败");
-            return new TargetMeasurement(false, $"{latencyLabel}，IP 查询没有返回有效地址。");
-        }, row =>
-        {
-            row.RecordLatency(-1);
-            row.RecordExitDetails("查询失败");
-        });
-
-    private async void TestSpeed(object sender, RoutedEventArgs e) => await TestSelectedSpeedAsync();
-
-    private Task TestSelectedSpeedAsync() =>
-        TestSelectedProxiesAsync("下载速度", async (row, proxyPort) =>
-        {
-            var settings = ConfigTextHandler.Config.SpeedTestItem;
-            using var download = new DownloadService
-            {
-                Handler = HttpClientHelper.CreateProxySocketsHttpHandler(proxyPort),
-                DisposeHandler = true,
-            };
-            var speed = await download.MeasureDownloadSpeedAsync(
-                settings.SpeedTestUrl, TimeSpan.FromSeconds(settings.SpeedTestTimeout), _lifetime.Token);
-            row.RecordSpeed(speed);
-            return new TargetMeasurement(speed > 0, speed > 0 ? $"下载速度 {speed:0.##} MB/s。" : "测速未取得下载数据。");
-        }, row => row.RecordSpeed(0));
-
-    private Task TestSelectedProxiesAsync(string testName, Func<TargetRow, int, Task<TargetMeasurement>> measure,
-        Action<TargetRow> markFailed)
-    {
-        if (_workspace is not { } workspace)
-        {
-            return Task.CompletedTask;
-        }
-
-        var activeBindings = _runtime?.ActiveBindings ?? [];
-        return TestSelectedTargetsAsync(testName, row => row.CanTestProxy, async row =>
-        {
-            if (row.PrimaryTargetKey is { } targetKey && targetKey == ActivePrimaryTargetKey)
-            {
-                return await measure(row, AppManager.Instance.GetLocalPort(EInboundProtocol.socks));
-            }
-
-            var active = activeBindings.Where(binding => binding.TargetId == row.Id).MinBy(binding => binding.Port);
-            if (active is not null)
-            {
-                return await measure(row, active.Port);
-            }
-
-            using var temporaryRuntime = new PanelPortRuntime();
-            var binding = PanelLocalPorts.CreateProbeBinding(row.Target!, workspace.Bindings.Concat(activeBindings));
-            await Task.Run(() => temporaryRuntime.StartBindingAsync(workspace, binding, _lifetime.Token));
-            return await measure(row, binding.Port);
-        }, markFailed);
-    }
-
-    private Task TestSelectedTargetsAsync(string testName, Func<TargetRow, bool> canTest,
-        Func<TargetRow, Task<TargetMeasurement>> measure, Action<TargetRow> markFailed)
-    {
-        var selection = targetList.SelectedItems.Cast<TargetRow>().ToArray();
-        var targets = selection.Where(canTest).ToArray();
-        if (targets.Length == 0)
-        {
-            return Task.CompletedTask;
-        }
-
-        return RunOperationAsync($"正在测试{testName}…", async () =>
-        {
-            var successful = 0;
-            string? firstFailure = null;
-            string? lastMessage = null;
-            for (var index = 0; index < targets.Length; index++)
-            {
-                _lifetime.Token.ThrowIfCancellationRequested();
-                var row = targets[index];
-                statusText.Text = $"正在测试{testName} {index + 1}/{targets.Length} · {row.Name}";
-                TargetMeasurement measurement;
-                try
-                {
-                    measurement = await measure(row);
-                }
-                catch (Exception error) when (error is InvalidDataException or HttpRequestException or IOException
-                    or JsonException or Win32Exception or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
-                {
-                    markFailed(row);
-                    Logging.SaveLog(nameof(PanelPortsView), error);
-                    measurement = new TargetMeasurement(false, error is InvalidDataException
-                        ? error.Message
-                        : $"测试失败（{error.GetType().Name}）。");
-                }
-
-                if (measurement.Succeeded)
-                {
-                    successful++;
-                }
-                else
-                {
-                    firstFailure ??= $"{row.Name}：{measurement.Message}";
-                }
-                lastMessage = measurement.Message;
-            }
-
-            if (selection.Length == 1)
-            {
-                return lastMessage!;
-            }
-            var skipped = selection.Length - targets.Length;
-            var summary = $"{testName}测试完成。成功 {successful}，未成功 {targets.Length - successful}，跳过 {skipped}。";
-            return firstFailure is null ? summary : $"{summary} {firstFailure}";
-        });
-    }
 
     private async Task SaveWorkspaceAsync(PanelPortWorkspace workspace)
     {
@@ -607,34 +468,57 @@ public partial class PanelPortsView : UserControl, IDisposable
                 .Select(group => new TargetRow(group.Key, null, group, null)));
         }
         ReadPoolSettings();
-        FilterTargets(this, new RoutedEventArgs());
-        RefreshActivePorts();
+        FilterTargets();
     }
 
     private void ChangeTargetCategory(object sender, SelectionChangedEventArgs e)
     {
         if (e.Source == targetKind)
         {
-            FilterTargets(sender, e);
+            FilterTargets();
         }
     }
 
-    private void FilterTargets(object sender, RoutedEventArgs e)
+    private void ScheduleTargetSearch(object sender, TextChangedEventArgs e)
     {
+        _searchTimer.Stop();
+        _searchTimer.Start();
+    }
+
+    private void FilterTargets()
+    {
+        _searchTimer.Stop();
         if (targetList is null || targetSearch is null)
         {
             return;
         }
-        var selectedIds = targetList.SelectedItems.Cast<TargetRow>().Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
         var category = (targetKind.SelectedItem as TabItem)?.Tag as string ?? "node";
         ConfigureTargetColumns(category);
         var search = targetSearch.Text.Trim();
-        var listed = _targets.Where(row => row.Category == category
-            && (search.Length == 0 || row.Name.Contains(search, StringComparison.OrdinalIgnoreCase)
+        var candidates = _targets.Where(row => row.Category == category);
+        if (search.Length > 0 && category == "chain")
+        {
+            // Hidden chains do not receive updates from the status timer.
+            var chains = candidates.ToArray();
+            var active = (_runtime?.ActiveBindings ?? []).ToHashSet();
+            foreach (var row in chains)
+            {
+                row.UpdateActive(active);
+                UpdateGroupRow(row);
+            }
+            candidates = chains;
+        }
+        var listed = candidates.Where(row => search.Length == 0 || row.Name.Contains(search, StringComparison.OrdinalIgnoreCase)
                 || row.TypeLabel.Contains(search, StringComparison.OrdinalIgnoreCase)
                 || row.Server?.Contains(search, StringComparison.OrdinalIgnoreCase) == true
                 || row.Upstream?.Label.Contains(search, StringComparison.OrdinalIgnoreCase) == true
-                || row.Landing?.Label.Contains(search, StringComparison.OrdinalIgnoreCase) == true)).ToList();
+                || row.Landing?.Label.Contains(search, StringComparison.OrdinalIgnoreCase) == true).ToList();
+        if (_visibleTargets.SequenceEqual(listed))
+        {
+            return;
+        }
+        var selectedIds = targetList.SelectedItems.Cast<TargetRow>().Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
+        _visibleTargets = listed;
         targetList.ItemsSource = listed;
         foreach (var row in listed.Where(row => selectedIds.Contains(row.Id)))
         {
@@ -644,6 +528,8 @@ public partial class PanelPortsView : UserControl, IDisposable
         {
             targetList.SelectedItem = listed.FirstOrDefault();
         }
+        RefreshActivePorts();
+        UpdateVisibleGroupRows();
     }
 
     private void ConfigureTargetColumns(string category)
@@ -678,15 +564,17 @@ public partial class PanelPortsView : UserControl, IDisposable
         }
         var active = (_runtime?.ActiveBindings ?? []).ToHashSet();
         var primaryKey = ActivePrimaryTargetKey;
-        var traffic = PanelTrafficLedger.Instance.ReadCurrent();
-        foreach (var row in _targets)
+        var traffic = ConfigTextHandler.Config.GuiItem.EnableStatistics
+            ? PanelTrafficLedger.Instance.ReadCurrentFor(_visibleTargets.Select(row => row.PrimaryTargetKey).OfType<string>())
+            : null;
+        foreach (var row in _visibleTargets)
         {
             if (row.UpdateActive(active))
             {
-                row.UpdateMihomoGroups(_poolSettings, row.IsMihomoListening ? _liveGroups : GroupCell.NoGroups);
+                UpdateGroupRow(row);
             }
             row.MarkPrimary(primaryKey);
-            if (row.PrimaryTargetKey is { } targetKey)
+            if (traffic is not null && row.PrimaryTargetKey is { } targetKey)
             {
                 row.UpdateTraffic(traffic.GetValueOrDefault(targetKey));
             }
@@ -720,18 +608,16 @@ public partial class PanelPortsView : UserControl, IDisposable
     {
         _closed = true;
         _statusTimer.Stop();
+        _searchTimer.Stop();
         _lifetime.Cancel();
         _runtime?.Dispose();
         GC.SuppressFinalize(this);
     }
 
-    private readonly record struct TargetMeasurement(bool Succeeded, string Message);
-
     private sealed record CoreOption(ECoreType Core, string Label);
 
     private sealed class TargetRow : INotifyPropertyChanged
     {
-        private int[] _listeningPorts = [];
         private int? _testedLatencyMs;
         private double? _testedSpeed;
         private string? _testedExitDetails;
@@ -784,11 +670,11 @@ public partial class PanelPortsView : UserControl, IDisposable
         public string? Delay => LatencyMs switch
         {
             null => null,
-            < 0 => "失败",
+            < 0 => "-1",
             int latency => $"{latency} ms",
         };
         public double? SpeedMbPerSecond => _testedSpeed ?? Target?.SpeedMbPerSecond;
-        public string DownloadSpeed => _testedSpeed is <= 0 ? "失败" : SpeedMbPerSecond?.ToString("0.##") ?? "—";
+        public string DownloadSpeed => _testedSpeed is <= 0 ? "-1" : SpeedMbPerSecond?.ToString("0.##") ?? "—";
         public string TodayUpload => FormatTraffic(Traffic.TodayUpload);
         public string TodayDownload => FormatTraffic(Traffic.TodayDownload);
         public string TotalUpload => FormatTraffic(Traffic.TotalUpload);
@@ -802,7 +688,8 @@ public partial class PanelPortsView : UserControl, IDisposable
             : null;
         public bool CanTestTcp => ServerEndpoint is not null && Transport is not ("QUIC" or "UDP" or "H3");
         public bool CanTestProxy => CoreOptions.Count > 0;
-        public IEnumerable<string> ListeningProxyAddresses => _listeningPorts.Select(port => $"socks5://127.0.0.1:{port}");
+        public IEnumerable<string> ListeningProxyAddresses => PortEditors.Where(editor => editor.IsListening)
+            .Select(editor => editor.Saved!.Port).Order().Select(port => $"socks5://127.0.0.1:{port}");
         public event PropertyChangedEventHandler? PropertyChanged;
 
         public void EnsurePortEditor()
@@ -866,13 +753,19 @@ public partial class PanelPortsView : UserControl, IDisposable
 
         public bool UpdateActive(IReadOnlySet<PanelPortBinding> active)
         {
-            var activeBindings = PortEditors.Select(editor => editor.Saved).OfType<PanelPortBinding>().Where(active.Contains).ToArray();
-            _listeningPorts = activeBindings.Select(binding => binding.Port).Order().ToArray();
             var wasListening = IsMihomoListening;
-            IsMihomoListening = activeBindings.Any(binding => binding.Core == ECoreType.mihomo);
+            IsMihomoListening = false;
             foreach (var editor in PortEditors)
             {
-                editor.MarkListening(editor.Saved is { } binding && active.Contains(binding));
+                if (editor.Saved is { } binding && active.Contains(binding))
+                {
+                    IsMihomoListening |= binding.Core == ECoreType.mihomo;
+                    editor.MarkListening(true);
+                }
+                else
+                {
+                    editor.MarkListening(false);
+                }
             }
             return wasListening != IsMihomoListening;
         }

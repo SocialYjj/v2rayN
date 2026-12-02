@@ -3,7 +3,10 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
-    Loaded="LoadWorkspace">
+    xmlns:resx="clr-namespace:ServiceLib.Resx;assembly=ServiceLib"
+    Loaded="LoadWorkspace"
+    PreviewKeyDown="HandleDiagnosticsEscape"
+    Style="{StaticResource ViewGlobal}">
     <UserControl.Resources>
         <BooleanToVisibilityConverter x:Key="ShowSavedPort" />
         <Style x:Key="PortSlot" TargetType="Grid">
@@ -85,7 +88,7 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <DockPanel Margin="0,0,0,8">
+        <DockPanel x:Name="workspaceToolbar" Margin="0,0,0,8">
             <Button
                 Margin="8,0,0,0"
                 Click="StopPorts"
@@ -134,28 +137,58 @@
                 x:Name="targetSearch"
                 materialDesign:HintAssist.Hint="搜索名称、协议或地址"
                 AutomationProperties.Name="搜索面板目标"
-                TextChanged="FilterTargets" />
+                materialDesign:TextFieldAssist.HasClearButton="True"
+                Style="{StaticResource DefTextBox}"
+                TextChanged="ScheduleTargetSearch" />
         </DockPanel>
         <DataGrid
             x:Name="targetList"
             Grid.Row="2"
+            materialDesign:DataGridAssist.CellPadding="2,2"
             AutoGenerateColumns="False"
+            BorderThickness="1"
             CanUserAddRows="False"
+            CanUserResizeRows="False"
             ContextMenuOpening="OpenTargetMenu"
             EnableColumnVirtualization="True"
             EnableRowVirtualization="True"
+            GridLinesVisibility="All"
             IsReadOnly="True"
             PreviewKeyDown="HandleTargetShortcut"
+            ScrollViewer.CanContentScroll="True"
             SelectionMode="Extended"
-            SelectionUnit="FullRow">
+            SelectionUnit="FullRow"
+            Style="{StaticResource DefDataGrid}"
+            VirtualizingPanel.VirtualizationMode="Recycling">
             <DataGrid.ContextMenu>
                 <ContextMenu Style="{StaticResource DefContextMenu}">
                     <MenuItem x:Name="menuSetPrimary" Header="设为主节点" InputGestureText="Enter" Click="SetPrimary" />
                     <MenuItem x:Name="menuViewNode" Header="查看节点配置" Click="OpenSelectedNode" />
                     <Separator />
-                    <MenuItem x:Name="menuTcpLatency" Header="测试 TCP 延时" InputGestureText="Ctrl+O" Click="TestTcpLatency" />
-                    <MenuItem x:Name="menuProxyLatency" Header="测试真连接延时和 IP" InputGestureText="Ctrl+R" Click="TestProxyLatency" />
-                    <MenuItem x:Name="menuSpeed" Header="测试速度" InputGestureText="Ctrl+T" Click="TestSpeed" />
+                    <MenuItem
+                        x:Name="menuTcpLatency"
+                        Height="{StaticResource MenuItemHeight}"
+                        Click="TestTcpLatency"
+                        Header="{x:Static resx:ResUI.menuTcpingServer}"
+                        InputGestureText="Ctrl+O" />
+                    <MenuItem
+                        x:Name="menuProxyLatency"
+                        Height="{StaticResource MenuItemHeight}"
+                        Click="TestProxyLatency"
+                        Header="{x:Static resx:ResUI.menuRealPingServer}"
+                        InputGestureText="Ctrl+R" />
+                    <MenuItem
+                        x:Name="menuExitIp"
+                        Height="{StaticResource MenuItemHeight}"
+                        Click="TestExitIp"
+                        Header="检测出口 IP (多选)"
+                        InputGestureText="Ctrl+I" />
+                    <MenuItem
+                        x:Name="menuSpeed"
+                        Height="{StaticResource MenuItemHeight}"
+                        Click="TestSpeed"
+                        Header="{x:Static resx:ResUI.menuSpeedServer}"
+                        InputGestureText="Ctrl+T" />
                     <Separator />
                     <MenuItem x:Name="menuAddPort" Header="新增本地端口" Click="AddPort" />
                     <Separator />
@@ -239,7 +272,7 @@
                 <DataGridTextColumn x:Name="todayDownloadColumn" Header="今日下载" Binding="{Binding TodayDownload}" SortMemberPath="Traffic.TodayDownload" />
                 <DataGridTextColumn x:Name="totalUploadColumn" Header="总上传" Binding="{Binding TotalUpload}" SortMemberPath="Traffic.TotalUpload" />
                 <DataGridTextColumn x:Name="totalDownloadColumn" Header="总下载" Binding="{Binding TotalDownload}" SortMemberPath="Traffic.TotalDownload" />
-                <DataGridTextColumn Header="IP 信息" Width="*" MinWidth="110" Binding="{Binding ExitDetails}">
+                <DataGridTextColumn Header="出口 IP" Width="*" MinWidth="110" Binding="{Binding ExitDetails}">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="TextTrimming" Value="CharacterEllipsis" />
@@ -327,6 +360,17 @@
                 </DataGridTemplateColumn>
             </DataGrid.Columns>
         </DataGrid>
-        <TextBlock x:Name="statusText" Grid.Row="3" Margin="0,8,0,0" TextWrapping="Wrap" />
+        <DockPanel Grid.Row="3" Margin="0,6,0,0">
+            <Button
+                x:Name="cancelDiagnostics"
+                Margin="8,0,0,0"
+                Click="StopDiagnostics"
+                Content="停止检测"
+                DockPanel.Dock="Right"
+                Style="{StaticResource MaterialDesignFlatButton}"
+                ToolTip="Esc"
+                Visibility="Collapsed" />
+            <TextBlock x:Name="statusText" VerticalAlignment="Center" TextWrapping="Wrap" />
+        </DockPanel>
     </Grid>
 </UserControl>

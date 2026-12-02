@@ -60,16 +60,24 @@ public sealed class PanelTrafficLedger(
         }
     }
 
-    public Dictionary<string, PanelTrafficTotals> ReadCurrent()
+    public Dictionary<string, PanelTrafficTotals> ReadCurrentFor(IEnumerable<string> targetKeys)
     {
         var day = clock.GetLocalNow().Date.Ticks;
+        var totals = new Dictionary<string, PanelTrafficTotals>(StringComparer.Ordinal);
         lock (_entriesLock)
         {
-            return _entries.ToDictionary(entry => entry.Key, entry => new PanelTrafficTotals(
-                entry.Value.Day == day ? entry.Value.TodayUpload : 0,
-                entry.Value.Day == day ? entry.Value.TodayDownload : 0,
-                entry.Value.TotalUpload, entry.Value.TotalDownload), StringComparer.Ordinal);
+            foreach (var key in targetKeys)
+            {
+                if (_entries.TryGetValue(key, out var entry))
+                {
+                    totals[key] = new PanelTrafficTotals(
+                        entry.Day == day ? entry.TodayUpload : 0,
+                        entry.Day == day ? entry.TodayDownload : 0,
+                        entry.TotalUpload, entry.TotalDownload);
+                }
+            }
         }
+        return totals;
     }
 
     public async Task SaveAsync()

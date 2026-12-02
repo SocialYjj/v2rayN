@@ -36,10 +36,13 @@ public class PanelTrafficTests
 
         var reopened = OpenLedger();
         await reopened.InitializeAsync();
-        var totals = reopened.ReadCurrent();
+        var totals = reopened.ReadCurrentFor([node, other, pool]);
         await totals[node].Should().BeEqualTo(new PanelTrafficTotals(38, 133, 38, 133));
         await totals[other].Should().BeEqualTo(new PanelTrafficTotals(9, 11, 9, 11));
         await totals[pool].Should().BeEqualTo(new PanelTrafficTotals(300, 400, 300, 400));
+        var visibleTotals = reopened.ReadCurrentFor([pool, "unknown"]);
+        await visibleTotals.Count.Should().BeEqualTo(1);
+        await visibleTotals[pool].Should().BeEqualTo(totals[pool]);
     }
 
     [Test]
@@ -50,9 +53,9 @@ public class PanelTrafficTests
         await ledger.InitializeAsync();
         ledger.Record("node", 500, 900);
         clock.UtcNow = clock.UtcNow.AddDays(1);
-        await ledger.ReadCurrent()["node"].Should().BeEqualTo(new PanelTrafficTotals(0, 0, 500, 900));
+        await ledger.ReadCurrentFor(["node"])["node"].Should().BeEqualTo(new PanelTrafficTotals(0, 0, 500, 900));
         ledger.Record("node", 9, 23);
-        await ledger.ReadCurrent()["node"].Should().BeEqualTo(new PanelTrafficTotals(9, 23, 509, 923));
+        await ledger.ReadCurrentFor(["node"])["node"].Should().BeEqualTo(new PanelTrafficTotals(9, 23, 509, 923));
     }
 
     private sealed class TestClock : TimeProvider

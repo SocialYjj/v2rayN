@@ -12,17 +12,29 @@ public partial class PanelPortsView
     private void ReadPoolSettings()
     {
         _poolSettings = _workspace is { } workspace ? PanelPoolSettings.Read(workspace) : new Dictionary<string, PanelPoolSettings>();
-        UpdateMihomoGroupRows(_liveGroups);
+        UpdateVisibleGroupRows();
     }
 
     private void UpdateMihomoGroupRows(IReadOnlyDictionary<string, PanelMihomoGroup> groups)
     {
-        _liveGroups = groups;
-        foreach (var row in _targets)
+        if (_liveGroups.Count == groups.Count && groups.All(group => _liveGroups.GetValueOrDefault(group.Key) == group.Value))
         {
-            row.UpdateMihomoGroups(_poolSettings, row.IsMihomoListening ? groups : GroupCell.NoGroups);
+            return;
+        }
+        _liveGroups = groups;
+        UpdateVisibleGroupRows();
+    }
+
+    private void UpdateVisibleGroupRows()
+    {
+        foreach (var row in _visibleTargets)
+        {
+            UpdateGroupRow(row);
         }
     }
+
+    private void UpdateGroupRow(TargetRow row) =>
+        row.UpdateMihomoGroups(_poolSettings, row.IsMihomoListening ? _liveGroups : GroupCell.NoGroups);
 
     private void ShowPoolMenu(Button anchor, IReadOnlyList<PanelPoolSettings> pools, Action<ItemCollection, PanelPoolSettings> addChoices)
     {
