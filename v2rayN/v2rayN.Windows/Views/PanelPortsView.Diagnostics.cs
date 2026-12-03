@@ -36,6 +36,7 @@ public partial class PanelPortsView
         {
             var connector = HttpClientHelper.CreateProxySocketsHttpHandler(proxyPort);
             connector.ConnectTimeout = Global.LocalFetch;
+            connector.MaxResponseDrainSize = 0;
             using var client = new HttpClient(connector);
             var latency = await PanelLatencyProbe.MeasureAsync(
                 client, ConfigTextHandler.Config.SpeedTestItem.SpeedPingTestUrl, Global.LocalFetch, token);
