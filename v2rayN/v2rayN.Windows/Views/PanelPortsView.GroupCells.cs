@@ -1,5 +1,6 @@
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using ServiceLib.Services.Panel;
 using v2rayN.Panel;
 
 namespace v2rayN.Views;
@@ -8,11 +9,13 @@ public partial class PanelPortsView
 {
     private IReadOnlyDictionary<string, PanelPoolSettings> _poolSettings = new Dictionary<string, PanelPoolSettings>();
     private IReadOnlyDictionary<string, PanelMihomoGroup> _liveGroups = GroupCell.NoGroups;
+    private long _poolSettingsRevision;
+    private long _liveGroupsRevision;
 
-    private void ReadPoolSettings()
+    private void SetPoolSettings(IReadOnlyDictionary<string, PanelPoolSettings> pools)
     {
-        _poolSettings = _workspace is { } workspace ? PanelPoolSettings.Read(workspace) : new Dictionary<string, PanelPoolSettings>();
-        UpdateVisibleGroupRows();
+        _poolSettings = pools;
+        _poolSettingsRevision++;
     }
 
     private void UpdateMihomoGroupRows(IReadOnlyDictionary<string, PanelMihomoGroup> groups)
@@ -22,6 +25,7 @@ public partial class PanelPortsView
             return;
         }
         _liveGroups = groups;
+        _liveGroupsRevision++;
         UpdateVisibleGroupRows();
     }
 
@@ -34,7 +38,8 @@ public partial class PanelPortsView
     }
 
     private void UpdateGroupRow(TargetRow row) =>
-        row.UpdateMihomoGroups(_poolSettings, row.IsMihomoListening ? _liveGroups : GroupCell.NoGroups);
+        row.UpdateMihomoGroups(_poolSettings, row.IsMihomoListening ? _liveGroups : GroupCell.NoGroups,
+            (_poolSettingsRevision, row.IsMihomoListening ? _liveGroupsRevision : 0));
 
     private void ShowPoolMenu(Button anchor, IReadOnlyList<PanelPoolSettings> pools, Action<ItemCollection, PanelPoolSettings> addChoices)
     {
@@ -138,7 +143,8 @@ public partial class PanelPortsView
         {
             var nextWorkspace = workspace.WithPoolPreference(groupName, preference);
             await SaveWorkspaceAsync(nextWorkspace);
-            ReadPoolSettings();
+            SetPoolSettings(await Task.Run(() => PanelPoolSettings.Read(nextWorkspace), _lifetime.Token));
+            UpdateVisibleGroupRows();
             try
             {
                 if (_runtime is { } runtime
@@ -149,7 +155,7 @@ public partial class PanelPortsView
                 }
                 return $"「{groupName}」设置已保存，启动端口时应用。";
             }
-            catch (InvalidDataException error)
+            catch (Exception error) when (error is InvalidDataException or PanelCoreUnavailableException)
             {
                 return $"设置已保存，当前端口未应用。{error.Message}";
             }

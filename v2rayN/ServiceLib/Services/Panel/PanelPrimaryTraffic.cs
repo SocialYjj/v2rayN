@@ -17,32 +17,25 @@ internal sealed class PanelPrimaryTraffic
     private readonly CancellationTokenSource _lifetime = new();
     private readonly string _targetKey;
     private readonly Uri _metricsUrl;
-    private readonly Func<JsonElement, (long Upload, long Download)> _readTotals;
     private readonly Task _sampling;
     private (long Upload, long Download) _last;
 
-    private PanelPrimaryTraffic(string targetKey, Uri metricsUrl,
-        Func<JsonElement, (long Upload, long Download)> readTotals)
+    private PanelPrimaryTraffic(string targetKey, Uri metricsUrl)
     {
         _targetKey = targetKey;
         _metricsUrl = metricsUrl;
-        _readTotals = readTotals;
         _sampling = SamplePeriodicallyAsync(_lifetime.Token);
     }
 
     public static PanelPrimaryTraffic? Start(ProfileItem node, ECoreType core)
     {
-        if (!PanelTrafficLedger.Instance.IsInitialized || PanelTargetIdentity.FromManagedProfile(node) is not { } key)
+        // The stock sing-box Clash API only exposes an aggregate, including direct traffic.
+        if (core != ECoreType.Xray || !PanelTrafficLedger.Instance.IsInitialized
+            || PanelTargetIdentity.FromManagedProfile(node) is not { } key)
         {
             return null;
         }
-        var app = AppManager.Instance;
-        return core switch
-        {
-            ECoreType.Xray => new(key, new Uri($"http://{Global.Loopback}:{app.StatePort}/debug/vars"), XrayTotals),
-            ECoreType.sing_box => new(key, new Uri($"http://{Global.Loopback}:{app.StatePort2}/connections"), SingBoxTotals),
-            _ => null,
-        };
+        return new(key, new Uri($"http://{Global.Loopback}:{AppManager.Instance.StatePort}/debug/vars"));
     }
 
     public async Task FinishAsync()
@@ -73,7 +66,7 @@ internal sealed class PanelPrimaryTraffic
         {
             var metrics = await MetricsClient.GetByteArrayAsync(_metricsUrl, cancellationToken).ConfigureAwait(false);
             using var document = JsonDocument.Parse(metrics);
-            var next = _readTotals(document.RootElement);
+            var next = XrayTotals(document.RootElement);
             PanelTrafficLedger.Instance.Record(_targetKey,
                 Math.Max(0, next.Upload - _last.Upload), Math.Max(0, next.Download - _last.Download));
             _last = next;
@@ -102,9 +95,6 @@ internal sealed class PanelPrimaryTraffic
         }
         return (uploaded, downloaded);
     }
-
-    private static (long Upload, long Download) SingBoxTotals(JsonElement snapshot) =>
-        (Counter(snapshot, "uploadTotal"), Counter(snapshot, "downloadTotal"));
 
     private static long Counter(JsonElement parent, string name) =>
         parent.TryGetProperty(name, out var counter) && counter.TryGetInt64(out var number) ? number : 0;

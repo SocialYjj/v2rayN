@@ -17,13 +17,17 @@ public partial class PanelPortsView
     private async void TestTcpLatency(object sender, RoutedEventArgs e) => await TestSelectedTcpLatencyAsync();
 
     private Task TestSelectedTcpLatencyAsync() => RunSelectedTestAsync("TCP 延迟", row => row.CanTestTcp,
-        (targets, report, token) => MeasureTargetsAsync(targets, DiagnosticConcurrency, async row =>
+        async (targets, report, token) =>
         {
-            var latency = await SpeedtestService.GetTcpingTime(row.Server, row.RemotePort!.Value, token);
-            token.ThrowIfCancellationRequested();
-            row.RecordLatency(latency);
-            return LatencyReading(latency);
-        }, row => row.RecordLatency(-1), report, token));
+            await MeasureTargetsAsync(targets, DiagnosticConcurrency, async row =>
+            {
+                var latency = await SpeedtestService.GetTcpingTime(row.Server, row.RemotePort!.Value, token);
+                token.ThrowIfCancellationRequested();
+                row.RecordLatency(latency);
+                return LatencyReading(latency);
+            }, row => row.RecordLatency(-1), report, token);
+            return null;
+        });
 
     private async void TestProxyLatency(object sender, RoutedEventArgs e) => await TestSelectedProxyLatencyAsync();
 
@@ -87,46 +91,65 @@ public partial class PanelPortsView
         }
         return RunSelectedTestAsync(testName, row => row.CanTestProxy, async (targets, report, token) =>
         {
-            var primaryKey = ActivePrimaryTargetKey;
-            var primaryPort = AppManager.Instance.GetLocalPort(EInboundProtocol.socks);
             var activeBindings = _runtime?.ActiveBindings ?? [];
-            var runningPorts = activeBindings.GroupBy(binding => binding.TargetId)
+            // The main SOCKS port follows application routing and doesn't identify a specific outbound.
+            var runningPorts = (_runtime?.ProbeBindingsFor(workspace) ?? []).GroupBy(binding => binding.TargetId)
                 .ToDictionary(group => group.Key, group => group.Min(binding => binding.Port), StringComparer.Ordinal);
-            int RunningPort(TargetRow row) => primaryKey is not null && row.PrimaryTargetKey == primaryKey
-                ? primaryPort : runningPorts.GetValueOrDefault(row.Id);
-
-            var warmTargets = targets.Where(row => RunningPort(row) > 0).ToArray();
-            await MeasureTargetsAsync(warmTargets, concurrency, row => measure(row, RunningPort(row), token),
-                markUnavailable, report, token);
+            int RunningPort(TargetRow row) => runningPorts.GetValueOrDefault(row.Id);
 
             var pageSize = Math.Clamp(ConfigTextHandler.Config.SpeedTestItem.SpeedTestPageSize ?? 24, 1, 32);
-            foreach (var page in targets.Where(row => RunningPort(row) <= 0).Chunk(pageSize))
+            var probes = new PanelProbePorts(workspace, activeBindings);
+            var warmTargets = targets.Where(row => RunningPort(row) > 0).ToArray();
+            using var probeSlots = new SemaphoreSlim(concurrency, concurrency);
+            await Task.WhenAll(
+                MeasureTargetsAsync(warmTargets, concurrency, row => MeasurePortAsync(row, RunningPort(row)),
+                    markUnavailable, report, token),
+                MeasureColdTargetsAsync());
+            return probes.CoreFailureNotice;
+
+            async Task<TargetMeasurement> MeasurePortAsync(TargetRow row, int port)
             {
-                token.ThrowIfCancellationRequested();
-                var profiles = page.Select(row => row.Target!).ToArray();
-                var temporaryPorts = await Task.Run(() => PanelProbePorts.StartAsync(workspace, profiles, activeBindings, token), token);
+                await probeSlots.WaitAsync(token);
                 try
                 {
-                    await MeasureTargetsAsync(page, concurrency, row =>
-                    {
-                        if (temporaryPorts.GetPort(row.Id) is > 0 and var port)
-                        {
-                            return measure(row, port, token);
-                        }
-                        markUnavailable(row);
-                        return Task.FromResult(TargetMeasurement.Unavailable);
-                    }, markUnavailable, report, token);
+                    return await measure(row, port, token);
                 }
                 finally
                 {
-                    await Task.Run(temporaryPorts.Dispose);
+                    probeSlots.Release();
+                }
+            }
+
+            async Task MeasureColdTargetsAsync()
+            {
+                foreach (var page in targets.Where(row => RunningPort(row) <= 0).Chunk(pageSize))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var profiles = page.Select(row => row.Target!).ToArray();
+                    var temporaryPorts = await Task.Run(() => probes.OpenBatchAsync(profiles, token), token);
+                    try
+                    {
+                        await MeasureTargetsAsync(page, concurrency, row =>
+                        {
+                            if (temporaryPorts.GetPort(row.Id) is > 0 and var port)
+                            {
+                                return MeasurePortAsync(row, port);
+                            }
+                            markUnavailable(row);
+                            return Task.FromResult(TargetMeasurement.Unavailable);
+                        }, markUnavailable, report, token);
+                    }
+                    finally
+                    {
+                        await Task.Run(temporaryPorts.Dispose);
+                    }
                 }
             }
         });
     }
 
     private async Task RunSelectedTestAsync(string testName, Func<TargetRow, bool> canTest,
-        Func<TargetRow[], Action<TargetMeasurement>, CancellationToken, Task> run)
+        Func<TargetRow[], Action<TargetMeasurement>, CancellationToken, Task<string?>> run)
     {
         if (_busy || _closed)
         {
@@ -151,7 +174,7 @@ public partial class PanelPortsView
         var displayThrottle = Stopwatch.StartNew();
         try
         {
-            await run(targets, reading =>
+            var notice = await run(targets, reading =>
             {
                 completed++;
                 reachable += reading.Reachable ? 1 : 0;
@@ -165,6 +188,10 @@ public partial class PanelPortsView
             var skipped = selection.Length - targets.Length;
             statusText.Text = selection.Length == 1 ? $"{testName}：{readingLabel}"
                 : $"{testName}：已测 {completed} 个，{completed - reachable} 个为 -1，跳过 {skipped} 个。";
+            if (notice is not null)
+            {
+                statusText.Text += $" {notice}";
+            }
         }
         catch (OperationCanceledException) when (diagnosticCancellation.IsCancellationRequested)
         {

@@ -9,6 +9,13 @@
     Style="{StaticResource ViewGlobal}">
     <UserControl.Resources>
         <BooleanToVisibilityConverter x:Key="ShowSavedPort" />
+        <DataTemplate x:Key="PanelTrafficHeader">
+            <TextBlock Text="{Binding}" ToolTip="累计独立端口与 Xray 主节点的代理流量；sing-box 主节点流量不计入。" />
+        </DataTemplate>
+        <Style x:Key="TrimmedTargetText" TargetType="TextBlock">
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}" />
+        </Style>
         <Style x:Key="PortSlot" TargetType="Grid">
             <Setter Property="Height" Value="34" />
         </Style>
@@ -213,16 +220,10 @@
                 </Style>
             </DataGrid.Resources>
             <DataGrid.Columns>
+                <!-- Star columns force WPF to realize offscreen cells, including the port editors. -->
                 <DataGridTextColumn x:Name="protocolColumn" Header="协议" Binding="{Binding TypeLabel}" />
-                <DataGridTextColumn x:Name="nameColumn" Header="别名" Width="2*" MinWidth="140" Binding="{Binding Name}" />
-                <DataGridTextColumn x:Name="addressColumn" Header="地址" Width="*" MinWidth="110" Binding="{Binding Server}">
-                    <DataGridTextColumn.ElementStyle>
-                        <Style TargetType="TextBlock">
-                            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-                            <Setter Property="ToolTip" Value="{Binding Server}" />
-                        </Style>
-                    </DataGridTextColumn.ElementStyle>
-                </DataGridTextColumn>
+                <DataGridTextColumn x:Name="nameColumn" Header="别名" Width="170" MinWidth="140" Binding="{Binding Name}" ElementStyle="{StaticResource TrimmedTargetText}" />
+                <DataGridTextColumn x:Name="addressColumn" Header="地址" Width="120" MinWidth="110" Binding="{Binding Server}" ElementStyle="{StaticResource TrimmedTargetText}" />
                 <DataGridTextColumn x:Name="remotePortColumn" Header="远端端口" Binding="{Binding RemotePort}" />
                 <DataGridTextColumn x:Name="transportColumn" Header="传输" Binding="{Binding Transport}" />
                 <DataGridTextColumn x:Name="tlsColumn" Header="TLS" Binding="{Binding Tls}" />
@@ -245,41 +246,34 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
                 <DataGridTextColumn x:Name="memberCountColumn" Header="成员" Binding="{Binding MemberCount}" Visibility="Collapsed" />
-                <DataGridTemplateColumn x:Name="poolMemberColumn" Header="当前节点" Width="2*" MinWidth="140" Visibility="Collapsed">
+                <DataGridTemplateColumn x:Name="poolMemberColumn" Header="当前节点" Width="170" MinWidth="140" Visibility="Collapsed">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <ContentControl Content="{Binding PoolMember}" ContentTemplate="{StaticResource MihomoGroupCell}" />
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTemplateColumn x:Name="upstreamColumn" Header="前置" Width="2*" MinWidth="140" Visibility="Collapsed">
+                <DataGridTemplateColumn x:Name="upstreamColumn" Header="前置" Width="170" MinWidth="140" Visibility="Collapsed">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <ContentControl Content="{Binding Upstream}" ContentTemplate="{StaticResource MihomoGroupCell}" />
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTemplateColumn x:Name="landingColumn" Header="落地" Width="2*" MinWidth="140" Visibility="Collapsed">
+                <DataGridTemplateColumn x:Name="landingColumn" Header="落地" Width="170" MinWidth="140" Visibility="Collapsed">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <ContentControl Content="{Binding Landing}" ContentTemplate="{StaticResource MihomoGroupCell}" />
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTextColumn Header="延时" Binding="{Binding Delay}" SortMemberPath="LatencyMs" />
-                <DataGridTextColumn Header="速度 (MB/s)" Binding="{Binding DownloadSpeed}" SortMemberPath="SpeedMbPerSecond" />
-                <DataGridTextColumn x:Name="todayUploadColumn" Header="今日上传" Binding="{Binding TodayUpload}" SortMemberPath="Traffic.TodayUpload" />
-                <DataGridTextColumn x:Name="todayDownloadColumn" Header="今日下载" Binding="{Binding TodayDownload}" SortMemberPath="Traffic.TodayDownload" />
-                <DataGridTextColumn x:Name="totalUploadColumn" Header="总上传" Binding="{Binding TotalUpload}" SortMemberPath="Traffic.TotalUpload" />
-                <DataGridTextColumn x:Name="totalDownloadColumn" Header="总下载" Binding="{Binding TotalDownload}" SortMemberPath="Traffic.TotalDownload" />
-                <DataGridTextColumn Header="出口 IP" Width="*" MinWidth="110" Binding="{Binding ExitDetails}">
-                    <DataGridTextColumn.ElementStyle>
-                        <Style TargetType="TextBlock">
-                            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-                            <Setter Property="ToolTip" Value="{Binding ExitDetails}" />
-                        </Style>
-                    </DataGridTextColumn.ElementStyle>
-                </DataGridTextColumn>
+                <DataGridTextColumn Header="延时" Width="SizeToHeader" MinWidth="64" Binding="{Binding Delay}" SortMemberPath="LatencyMs" />
+                <DataGridTextColumn Header="速度 (MB/s)" Width="SizeToHeader" MinWidth="90" Binding="{Binding DownloadSpeed}" SortMemberPath="SpeedMbPerSecond" />
+                <DataGridTextColumn x:Name="todayUploadColumn" Header="今日上传" Width="SizeToHeader" MinWidth="68" HeaderTemplate="{StaticResource PanelTrafficHeader}" Binding="{Binding TodayUpload}" SortMemberPath="Traffic.TodayUpload" />
+                <DataGridTextColumn x:Name="todayDownloadColumn" Header="今日下载" Width="SizeToHeader" MinWidth="68" HeaderTemplate="{StaticResource PanelTrafficHeader}" Binding="{Binding TodayDownload}" SortMemberPath="Traffic.TodayDownload" />
+                <DataGridTextColumn x:Name="totalUploadColumn" Header="总上传" Width="SizeToHeader" MinWidth="68" HeaderTemplate="{StaticResource PanelTrafficHeader}" Binding="{Binding TotalUpload}" SortMemberPath="Traffic.TotalUpload" />
+                <DataGridTextColumn x:Name="totalDownloadColumn" Header="总下载" Width="SizeToHeader" MinWidth="68" HeaderTemplate="{StaticResource PanelTrafficHeader}" Binding="{Binding TotalDownload}" SortMemberPath="Traffic.TotalDownload" />
+                <DataGridTextColumn Header="出口 IP" Width="125" MinWidth="110" Binding="{Binding ExitDetails}" ElementStyle="{StaticResource TrimmedTargetText}" />
                 <DataGridTemplateColumn Header="内核" Width="100" CanUserSort="False">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>

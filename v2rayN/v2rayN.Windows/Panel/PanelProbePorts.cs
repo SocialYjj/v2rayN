@@ -1,93 +1,72 @@
-using System.Text.Json;
 using ServiceLib.Services.Panel;
 
 namespace v2rayN.Panel;
 
-internal sealed class PanelProbePorts : IDisposable
+internal sealed class PanelProbePorts(PanelPortWorkspace workspace, IReadOnlyList<PanelPortBinding> activeBindings)
 {
-    private readonly List<PanelPortRuntime> _runtimes = [];
-    private readonly Dictionary<string, int> _ports = new(StringComparer.Ordinal);
+    private readonly Dictionary<ECoreType, string> _unavailableCores = [];
 
-    public int GetPort(string targetId) => _ports.GetValueOrDefault(targetId);
+    public string? CoreFailureNotice => _unavailableCores.Count == 0 ? null : string.Join(" ", _unavailableCores.Values);
 
-    public static async Task<PanelProbePorts> StartAsync(
-        PanelPortWorkspace workspace, PanelTarget[] targets, IReadOnlyList<PanelPortBinding> activeBindings,
-        CancellationToken cancellationToken)
+    public async Task<Batch> OpenBatchAsync(PanelTarget[] targets, CancellationToken cancellationToken)
     {
-        var probes = new PanelProbePorts();
-        if (targets.Length == 0)
-        {
-            return probes;
-        }
-
+        var batch = new Batch();
         try
         {
-            var bindings = PanelLocalPorts.CreateProbeBindings(targets, workspace.Bindings.Concat(activeBindings));
+            var bindings = PanelLocalPorts.CreateProbeBindings(targets, workspace.Bindings.Concat(activeBindings),
+                _unavailableCores.Keys.ToHashSet());
             foreach (var core in bindings.GroupBy(binding => binding.Core))
             {
-                await probes.StartCoreAsync(workspace, core.ToArray(), cancellationToken).ConfigureAwait(false);
+                var started = await PanelBindingBatch.StartAsync(core.ToArray(),
+                    (subset, token) => batch.OpenAsync(workspace, subset, token), cancellationToken).ConfigureAwait(false);
+                if (started.CoreFailure is { } failure)
+                {
+                    _unavailableCores.Add(core.Key, failure);
+                }
             }
-            return probes;
+            return batch;
         }
         catch
         {
-            probes.Dispose();
+            batch.Dispose();
             throw;
         }
     }
 
-    private async Task StartCoreAsync(
-        PanelPortWorkspace workspace, PanelPortBinding[] bindings, CancellationToken cancellationToken)
+    internal sealed class Batch : IDisposable
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        var runtime = new PanelPortRuntime();
-        try
+        private readonly List<PanelPortRuntime> _runtimes = [];
+        private readonly Dictionary<string, int> _ports = new(StringComparer.Ordinal);
+
+        public int GetPort(string targetId) => _ports.GetValueOrDefault(targetId);
+
+        public async Task OpenAsync(PanelPortWorkspace workspace, PanelPortBinding[] bindings, CancellationToken cancellationToken)
         {
-            await runtime.ApplyAsync(workspace, bindings, cancellationToken).ConfigureAwait(false);
-        }
-        catch (InvalidDataException error)
-        {
-            runtime.Dispose();
-            if (bindings.Length > 1)
+            var runtime = new PanelPortRuntime();
+            try
             {
-                // A bad outbound must not hide the other nodes handled by this core.
-                var midpoint = bindings.Length / 2;
-                await StartCoreAsync(workspace, bindings[..midpoint], cancellationToken).ConfigureAwait(false);
-                await StartCoreAsync(workspace, bindings[midpoint..], cancellationToken).ConfigureAwait(false);
+                await runtime.ApplyAsync(workspace, bindings, cancellationToken).ConfigureAwait(false);
             }
-            else
+            catch
             {
-                Logging.SaveLog(nameof(PanelProbePorts), error);
+                runtime.Dispose();
+                throw;
             }
-            return;
-        }
-        catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException
-            or JsonException or InvalidOperationException or ArgumentException)
-        {
-            runtime.Dispose();
-            Logging.SaveLog(nameof(PanelProbePorts), error);
-            return;
-        }
-        catch
-        {
-            runtime.Dispose();
-            throw;
+            _runtimes.Add(runtime);
+            foreach (var binding in bindings)
+            {
+                _ports.Add(binding.TargetId, binding.Port);
+            }
         }
 
-        _runtimes.Add(runtime);
-        foreach (var binding in bindings)
+        public void Dispose()
         {
-            _ports.Add(binding.TargetId, binding.Port);
+            foreach (var runtime in _runtimes)
+            {
+                runtime.Dispose();
+            }
+            _runtimes.Clear();
+            _ports.Clear();
         }
-    }
-
-    public void Dispose()
-    {
-        foreach (var runtime in _runtimes)
-        {
-            runtime.Dispose();
-        }
-        _runtimes.Clear();
-        _ports.Clear();
     }
 }

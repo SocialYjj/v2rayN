@@ -15,8 +15,13 @@ public partial class PanelPortsView : UserControl, IDisposable
     private readonly Func<string, PanelTarget, Task> _activatePrimary;
     private PanelPortWorkspace? _workspace;
     private PanelPortRuntime? _runtime;
-    private List<TargetRow> _targets = [];
+    private ILookup<string, TargetRow> _targetsByCategory = Enumerable.Empty<TargetRow>().ToLookup(row => row.Category);
     private List<TargetRow> _visibleTargets = [];
+    private Dictionary<string, TargetRow> _visibleTrafficRows = new(StringComparer.Ordinal);
+    private PanelTrafficReadVersion? _trafficReadVersion;
+    private HashSet<PanelPortBinding> _listeningBindings = [];
+    private string? _displayedPrimaryKey;
+    private bool _visiblePortStatesDirty;
     private string? _managedPrimaryKey;
     private int _operationVersion;
     private Task? _workspaceLoad;
@@ -79,7 +84,7 @@ public partial class PanelPortsView : UserControl, IDisposable
     {
         _workspace = await Task.Run(PanelPortWorkspace.LoadAsync);
         _managedPrimaryKey = await PanelPrimaryProfile.ReadManagedTargetKeyAsync();
-        RefreshTargets();
+        await RefreshTargetsAsync();
         return _workspace is null
             ? "导入聚合面板订阅可查看目标并设置本地端口。"
             : SubscriptionStatus();
@@ -90,7 +95,23 @@ public partial class PanelPortsView : UserControl, IDisposable
         await LoadWorkspaceAsync();
         if (_workspace is { StartPortsWithApp: true, Bindings.Count: > 0 } workspace)
         {
-            await StartConfiguredPortsAsync(workspace);
+            await RunOperationAsync("正在恢复本地端口…", async () =>
+            {
+                _runtime ??= new PanelPortRuntime(PanelTrafficLedger.Instance);
+                var failures = await Task.Run(() => _runtime.RestoreBindingsAsync(workspace, _lifetime.Token));
+                var summary = $"已恢复 {_runtime.ActiveBindings.Count} 个 SOCKS5 端口。";
+                if (failures.Count == 0)
+                {
+                    return summary;
+                }
+                foreach (var failure in failures)
+                {
+                    Logging.SaveLog($"本地端口 {failure.Binding.Port} 未恢复：{failure.Reason}");
+                }
+                var details = string.Join("；", failures.Take(3).Select(failure => $"{failure.Binding.Port}：{failure.Reason}"));
+                var extra = failures.Count > 3 ? "其余端口见日志。" : "";
+                return $"{summary} {failures.Count} 个未恢复：{details}{extra}";
+            });
             Logging.SaveLog($"启动软件时开启本地端口 - {statusText.Text}");
         }
     }
@@ -121,7 +142,7 @@ public partial class PanelPortsView : UserControl, IDisposable
                 };
             await SaveWorkspaceAsync(nextWorkspace);
             subscriptionLink.Clear();
-            RefreshTargets();
+            await RefreshTargetsAsync();
             var pending = _runtime?.ActiveBindings.Count > 0 ? " 点击「启动 / 应用全部」可应用新快照。" : "";
             return SubscriptionStatus() + pending;
         });
@@ -420,7 +441,7 @@ public partial class PanelPortsView : UserControl, IDisposable
         {
             statusText.Text = await operation();
         }
-        catch (InvalidDataException error)
+        catch (Exception error) when (error is InvalidDataException or PanelCoreUnavailableException)
         {
             statusText.Text = error.Message;
         }
@@ -433,6 +454,7 @@ public partial class PanelPortsView : UserControl, IDisposable
         finally
         {
             _busy = false;
+            _visiblePortStatesDirty = true;
             IsEnabled = !_closed;
             RefreshActivePorts();
         }
@@ -440,35 +462,48 @@ public partial class PanelPortsView : UserControl, IDisposable
 
     private string SubscriptionStatus() => $"已导入 {_workspace!.Snapshot.Targets.Count} 个目标。";
 
-    private void RefreshTargets()
+    private async Task RefreshTargetsAsync()
     {
-        startPortsWithApp.IsEnabled = _workspace is not null;
-        startPortsWithApp.IsChecked = _workspace?.StartPortsWithApp ?? false;
-        _targets = [];
-        if (_workspace is { } workspace)
+        var workspace = _workspace;
+        startPortsWithApp.IsEnabled = workspace is not null;
+        startPortsWithApp.IsChecked = workspace?.StartPortsWithApp ?? false;
+        if (workspace is null)
         {
-            var endpoint = PanelSubscription.FromLink(workspace.Link).Endpoint;
-            var bindings = workspace.Bindings.ToLookup(binding => binding.TargetId, StringComparer.Ordinal);
-            foreach (var layout in PanelRouteLayout.Build(workspace.Snapshot))
-            {
-                var target = layout.Target;
-                var row = new TargetRow(target.Id, target, bindings[target.Id],
-                    PanelTargetIdentity.ForTarget(endpoint, target.Id), layout);
-                foreach (var transit in layout.AttachedTransitTargets)
-                {
-                    foreach (var binding in bindings[transit.Id].OrderBy(binding => binding.Port))
-                    {
-                        row.PortEditors.Add(new PortEditor(row, binding, transitTarget: transit));
-                    }
-                }
-                _targets.Add(row);
-            }
-            var known = workspace.Snapshot.Targets.Select(target => target.Id).ToHashSet(StringComparer.Ordinal);
-            _targets.AddRange(bindings.Where(group => !known.Contains(group.Key))
-                .Select(group => new TargetRow(group.Key, null, group, null)));
+            return;
         }
-        ReadPoolSettings();
+
+        // The row models have no WPF thread affinity until their collections are bound.
+        var (targets, pools) = await Task.Run(() => (BuildTargetRows(workspace), PanelPoolSettings.Read(workspace)), _lifetime.Token);
+        _lifetime.Token.ThrowIfCancellationRequested();
+        _targetsByCategory = targets;
+        SetPoolSettings(pools);
         FilterTargets();
+    }
+
+    private static ILookup<string, TargetRow> BuildTargetRows(PanelPortWorkspace workspace)
+    {
+        var endpoint = PanelSubscription.FromLink(workspace.Link).Endpoint;
+        var bindings = workspace.Bindings.ToLookup(binding => binding.TargetId, StringComparer.Ordinal);
+        var layouts = PanelRouteLayout.Build(workspace.Snapshot);
+        var rows = new List<TargetRow>(layouts.Count);
+        foreach (var layout in layouts)
+        {
+            var target = layout.Target;
+            var row = new TargetRow(target.Id, target, bindings[target.Id],
+                PanelTargetIdentity.ForTarget(endpoint, target.Id), layout);
+            foreach (var transit in layout.AttachedTransitTargets)
+            {
+                foreach (var binding in bindings[transit.Id].OrderBy(binding => binding.Port))
+                {
+                    row.PortEditors.Add(new PortEditor(row, binding, transitTarget: transit));
+                }
+            }
+            rows.Add(row);
+        }
+        var known = workspace.Snapshot.Targets.Select(target => target.Id).ToHashSet(StringComparer.Ordinal);
+        rows.AddRange(bindings.Where(group => !known.Contains(group.Key))
+            .Select(group => new TargetRow(group.Key, null, group, null)));
+        return rows.ToLookup(row => row.Category, StringComparer.Ordinal);
     }
 
     private void ChangeTargetCategory(object sender, SelectionChangedEventArgs e)
@@ -495,18 +530,15 @@ public partial class PanelPortsView : UserControl, IDisposable
         var category = (targetKind.SelectedItem as TabItem)?.Tag as string ?? "node";
         ConfigureTargetColumns(category);
         var search = targetSearch.Text.Trim();
-        var candidates = _targets.Where(row => row.Category == category);
+        var candidates = _targetsByCategory[category];
         if (search.Length > 0 && category == "chain")
         {
-            // Hidden chains do not receive updates from the status timer.
-            var chains = candidates.ToArray();
-            var active = (_runtime?.ActiveBindings ?? []).ToHashSet();
-            foreach (var row in chains)
+            ReadListeningBindings();
+            foreach (var row in candidates)
             {
-                row.UpdateActive(active);
+                row.UpdateActive(_listeningBindings);
                 UpdateGroupRow(row);
             }
-            candidates = chains;
         }
         var listed = candidates.Where(row => search.Length == 0 || row.Name.Contains(search, StringComparison.OrdinalIgnoreCase)
                 || row.TypeLabel.Contains(search, StringComparison.OrdinalIgnoreCase)
@@ -519,6 +551,12 @@ public partial class PanelPortsView : UserControl, IDisposable
         }
         var selectedIds = targetList.SelectedItems.Cast<TargetRow>().Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
         _visibleTargets = listed;
+        _visiblePortStatesDirty = true;
+        _visibleTrafficRows = listed.Where(row => row.PrimaryTargetKey is not null)
+            .ToDictionary(row => row.PrimaryTargetKey!, StringComparer.Ordinal);
+        _trafficReadVersion = null;
+        RefreshActivePorts();
+        UpdateVisibleGroupRows();
         targetList.ItemsSource = listed;
         foreach (var row in listed.Where(row => selectedIds.Contains(row.Id)))
         {
@@ -528,8 +566,6 @@ public partial class PanelPortsView : UserControl, IDisposable
         {
             targetList.SelectedItem = listed.FirstOrDefault();
         }
-        RefreshActivePorts();
-        UpdateVisibleGroupRows();
     }
 
     private void ConfigureTargetColumns(string category)
@@ -562,22 +598,45 @@ public partial class PanelPortsView : UserControl, IDisposable
         {
             return;
         }
-        var active = (_runtime?.ActiveBindings ?? []).ToHashSet();
+        ReadListeningBindings();
         var primaryKey = ActivePrimaryTargetKey;
-        var traffic = ConfigTextHandler.Config.GuiItem.EnableStatistics
-            ? PanelTrafficLedger.Instance.ReadCurrentFor(_visibleTargets.Select(row => row.PrimaryTargetKey).OfType<string>())
-            : null;
-        foreach (var row in _visibleTargets)
+        if (_visiblePortStatesDirty || _displayedPrimaryKey != primaryKey)
         {
-            if (row.UpdateActive(active))
+            _visiblePortStatesDirty = false;
+            _displayedPrimaryKey = primaryKey;
+            foreach (var row in _visibleTargets)
             {
-                UpdateGroupRow(row);
+                if (row.UpdateActive(_listeningBindings))
+                {
+                    UpdateGroupRow(row);
+                }
+                row.MarkPrimary(primaryKey);
             }
-            row.MarkPrimary(primaryKey);
-            if (traffic is not null && row.PrimaryTargetKey is { } targetKey)
+        }
+
+        if (!ConfigTextHandler.Config.GuiItem.EnableStatistics || _visibleTrafficRows.Count == 0)
+        {
+            _trafficReadVersion = null;
+            return;
+        }
+        var (version, changes) = PanelTrafficLedger.Instance.ReadChangesFor(_visibleTrafficRows.Keys, _trafficReadVersion);
+        _trafficReadVersion = version;
+        if (changes is not null)
+        {
+            foreach (var (key, traffic) in changes)
             {
-                row.UpdateTraffic(traffic.GetValueOrDefault(targetKey));
+                _visibleTrafficRows[key].UpdateTraffic(traffic);
             }
+        }
+    }
+
+    private void ReadListeningBindings()
+    {
+        var active = _runtime?.ActiveBindings ?? [];
+        if (active.Count != _listeningBindings.Count || !_listeningBindings.IsSupersetOf(active))
+        {
+            _listeningBindings = active.ToHashSet();
+            _visiblePortStatesDirty = true;
         }
     }
 
@@ -621,6 +680,7 @@ public partial class PanelPortsView : UserControl, IDisposable
         private int? _testedLatencyMs;
         private double? _testedSpeed;
         private string? _testedExitDetails;
+        private (long Pools, long Live) _groupRevision = (-1, -1);
         public PanelTrafficTotals Traffic { get; private set; }
         public TargetRow(string id, PanelTarget? target, IEnumerable<PanelPortBinding> bindings, string? primaryTargetKey,
             PanelRouteLayout? layout = null)
@@ -630,6 +690,7 @@ public partial class PanelPortsView : UserControl, IDisposable
             PrimaryTargetKey = primaryTargetKey;
             Category = layout?.Category ?? "node";
             MemberCount = layout?.MemberCount;
+            TypeLabel = target?.Protocol?.ToUpperInvariant() ?? "—";
             if (Category == "pool" && target?.Mihomo is { } poolName)
             {
                 PoolMember = new GroupCell([poolName], includePoolDetails: false);
@@ -661,7 +722,7 @@ public partial class PanelPortsView : UserControl, IDisposable
         public bool IsActive { get; private set; }
         public bool IsMihomoListening { get; private set; }
         public string Name => Target?.Name ?? "已下线的目标";
-        public string TypeLabel => Target?.Protocol?.ToUpperInvariant() ?? "—";
+        public string TypeLabel { get; }
         public string? Server => Target?.Server;
         public int? RemotePort => Target?.RemotePort;
         public string? Transport => Target?.Transport;
@@ -755,8 +816,9 @@ public partial class PanelPortsView : UserControl, IDisposable
         {
             var wasListening = IsMihomoListening;
             IsMihomoListening = false;
-            foreach (var editor in PortEditors)
+            for (var i = 0; i < PortEditors.Count; i++)
             {
+                var editor = PortEditors[i];
                 if (editor.Saved is { } binding && active.Contains(binding))
                 {
                     IsMihomoListening |= binding.Core == ECoreType.mihomo;
@@ -770,8 +832,14 @@ public partial class PanelPortsView : UserControl, IDisposable
             return wasListening != IsMihomoListening;
         }
 
-        public void UpdateMihomoGroups(IReadOnlyDictionary<string, PanelPoolSettings> pools, IReadOnlyDictionary<string, PanelMihomoGroup> groups)
+        public void UpdateMihomoGroups(IReadOnlyDictionary<string, PanelPoolSettings> pools,
+            IReadOnlyDictionary<string, PanelMihomoGroup> groups, (long Pools, long Live) revision)
         {
+            if (_groupRevision == revision)
+            {
+                return;
+            }
+            _groupRevision = revision;
             PoolMember?.UpdateGroups(pools, groups);
             Upstream?.UpdateGroups(pools, groups);
             Landing?.UpdateGroups(pools, groups);

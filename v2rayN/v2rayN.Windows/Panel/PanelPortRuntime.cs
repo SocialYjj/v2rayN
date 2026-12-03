@@ -13,6 +13,12 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
     public IReadOnlyList<PanelPortBinding> ActiveBindings => _running.Values.Where(core => core.IsRunning)
         .SelectMany(core => core.Bindings).ToArray();
 
+    public IReadOnlyList<PanelPortBinding> ProbeBindingsFor(PanelPortWorkspace workspace) => _running.Values
+        .Where(launch => launch.IsRunning && ReferenceEquals(launch.Workspace.Snapshot, workspace.Snapshot)
+            && (launch.MihomoSelections is not { } selections
+                || !ChangedPoolPreferences(launch.Workspace, workspace, selections.GroupNames)))
+        .SelectMany(launch => launch.Bindings).ToArray();
+
     private PanelMihomoSelections? ActiveMihomoSelections =>
         _running.GetValueOrDefault(ECoreType.mihomo) is { IsRunning: true } launch ? launch.MihomoSelections : null;
 
@@ -76,6 +82,29 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
         return ReconcileAsync(workspace, bindings, cores, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<PanelBindingFailure>> RestoreBindingsAsync(
+        PanelPortWorkspace workspace, CancellationToken cancellationToken)
+    {
+        var failureReasons = new Dictionary<PanelPortBinding, string>();
+        foreach (var group in workspace.Bindings.GroupBy(binding => binding.Core))
+        {
+            var core = group.Key;
+            var restored = await PanelBindingBatch.StartAsync(group.ToArray(), (bindings, token) =>
+            {
+                var desired = ActiveBindings.Where(binding => binding.Core == core).Concat(bindings).Distinct().ToArray();
+                return ReconcileAsync(workspace, desired, [core], token);
+            }, cancellationToken).ConfigureAwait(false);
+            foreach (var failure in restored.Failures)
+            {
+                failureReasons[failure.Binding] = failure.Reason;
+            }
+        }
+        var active = ActiveBindings.ToHashSet();
+        return workspace.Bindings.Where(binding => !active.Contains(binding))
+            .Select(binding => new PanelBindingFailure(binding,
+                failureReasons.GetValueOrDefault(binding, "内核未能保持该端口监听。"))).ToArray();
+    }
+
     public Task StartBindingAsync(PanelPortWorkspace workspace, PanelPortBinding binding, CancellationToken cancellationToken)
     {
         var bindings = ActiveBindings.Where(active => active.Core == binding.Core).Append(binding).Distinct().ToArray();
@@ -102,6 +131,7 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
         var configurations = PanelPortConfiguration.Build(snapshot, bindings).ToDictionary(plan => plan.Core);
         var bindingsByCore = bindings.ToLookup(binding => binding.Core);
         var previous = _running;
+        var endpoint = PanelSubscription.FromLink(workspace.Link).Endpoint;
         var retainedPorts = previous.Where(entry => !cores.Contains(entry.Key) && entry.Value.IsRunning)
             .SelectMany(entry => entry.Value.Bindings).Select(binding => binding.Port).ToHashSet();
         foreach (var binding in bindings.Where(binding => retainedPorts.Contains(binding.Port)))
@@ -115,6 +145,7 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
             return configurations.TryGetValue(core, out var configuration)
                 ? running is null || !running.IsRunning || running.Configuration.Contents != configuration.Contents
                     || !running.Bindings.SequenceEqual(bindingsByCore[core].OrderBy(binding => binding.Port))
+                    || PanelSubscription.FromLink(running.Workspace.Link).Endpoint != endpoint
                     || (running.MihomoSelections is { } controller && ChangedPoolPreferences(running.Workspace, workspace, controller.GroupNames))
                 : running is not null;
         }).ToArray();
@@ -140,7 +171,7 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
                 var executable = CoreInfoManager.Instance.GetCoreExecFile(coreInfo, out _);
                 if (string.IsNullOrEmpty(executable))
                 {
-                    throw new InvalidDataException($"请在 v2rayN 更新菜单安装 {PanelPortConfiguration.CoreLabel(core)} 内核。");
+                    throw new PanelCoreUnavailableException($"请在 v2rayN 更新菜单安装 {PanelPortConfiguration.CoreLabel(core)} 内核。");
                 }
                 var coreBindings = bindingsByCore[core].OrderBy(binding => binding.Port).ToArray();
                 var engineBindings = coreBindings;
@@ -226,11 +257,18 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
             _running = next;
             if (rollbackFailed && !cancellationToken.IsCancellationRequested)
             {
-                throw new InvalidDataException("应用端口失败，部分原有监听未能恢复。");
+                throw new PanelCoreUnavailableException("应用端口失败，部分原有监听未能恢复。");
             }
             throw;
         }
         _running = next;
+        foreach (var core in cores.Where(core => !changedCores.Contains(core)))
+        {
+            if (next.TryGetValue(core, out var retained))
+            {
+                retained.Workspace = workspace;
+            }
+        }
         foreach (var core in replaced)
         {
             core.DeleteFiles();
@@ -271,7 +309,7 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
             await process.StartAsync().ConfigureAwait(false);
             if (!_job.AddProcess(process.Handle))
             {
-                throw new InvalidDataException($"无法接管 {PanelPortConfiguration.CoreLabel(core)} 进程。");
+                throw new PanelCoreUnavailableException($"无法接管 {PanelPortConfiguration.CoreLabel(core)} 进程。");
             }
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             startup.CancelAfter(TimeSpan.FromSeconds(6));
@@ -292,7 +330,7 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
                     }
                     foreach (var pool in preferred)
                     {
-                        await controller.SelectMemberAsync(pool.Name, pool.PreferredMember!, cancellationToken).ConfigureAwait(false);
+                        await controller.SelectMemberAsync(pool.Name, pool.PreferredMember!, startup.Token).ConfigureAwait(false);
                     }
                 }
             }
@@ -302,16 +340,18 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
             }
             launch.Process = process;
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception error)
         {
             process.Dispose();
             await launch.StopTrafficListenersAsync().ConfigureAwait(false);
-            throw new InvalidDataException($"{PanelPortConfiguration.CoreLabel(core)} 的端口未能开始监听。");
-        }
-        catch
-        {
-            process.Dispose();
-            await launch.StopTrafficListenersAsync().ConfigureAwait(false);
+            if (error is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                throw new PanelCoreUnavailableException($"{PanelPortConfiguration.CoreLabel(core)} 的端口未能开始监听。", error);
+            }
+            if (error is InvalidDataException)
+            {
+                throw new PanelCoreUnavailableException(error.Message, error);
+            }
             throw;
         }
     }
@@ -355,7 +395,7 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
             catch (IOException) { }
             await Task.Delay(50, cancellationToken).ConfigureAwait(false);
         }
-        throw new InvalidDataException($"监听端口 {port} 的内核已退出。");
+        throw new PanelCoreUnavailableException($"监听端口 {port} 的内核已退出。");
     }
 
     private static async Task ValidateCoreAsync(RunningCore launch, CancellationToken cancellationToken)
@@ -383,7 +423,7 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
             start.Environment[pair.Key] = pair.Value;
         }
         using var process = Process.Start(start)
-            ?? throw new InvalidDataException($"无法启动 {PanelPortConfiguration.CoreLabel(core)} 校验配置。");
+            ?? throw new PanelCoreUnavailableException($"无法启动 {PanelPortConfiguration.CoreLabel(core)} 校验配置。");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(12));
         try
@@ -392,7 +432,7 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new InvalidDataException($"{PanelPortConfiguration.CoreLabel(core)} 校验配置超时。");
+            throw new PanelCoreUnavailableException($"{PanelPortConfiguration.CoreLabel(core)} 校验配置超时。");
         }
         finally
         {

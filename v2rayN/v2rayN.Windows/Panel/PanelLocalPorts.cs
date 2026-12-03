@@ -19,12 +19,13 @@ internal static class PanelLocalPorts
     }
 
     public static IReadOnlyList<PanelPortBinding> CreateProbeBindings(
-        IEnumerable<PanelTarget> targets, IEnumerable<PanelPortBinding> reservedBindings)
+        IEnumerable<PanelTarget> targets, IEnumerable<PanelPortBinding> reservedBindings, IReadOnlySet<ECoreType> unavailableCores)
     {
         var installedCores = PanelPortConfiguration.Cores.Where(core =>
         {
             var manager = CoreInfoManager.Instance;
-            return !string.IsNullOrEmpty(manager.GetCoreExecFile(manager.GetCoreInfo(core), out _));
+            return !unavailableCores.Contains(core)
+                && !string.IsNullOrEmpty(manager.GetCoreExecFile(manager.GetCoreInfo(core), out _));
         }).ToArray();
         var unavailable = MainPorts();
         unavailable.UnionWith(reservedBindings.Select(binding => binding.Port));

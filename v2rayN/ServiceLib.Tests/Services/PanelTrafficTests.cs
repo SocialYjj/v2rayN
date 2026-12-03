@@ -58,6 +58,44 @@ public class PanelTrafficTests
         await ledger.ReadCurrentFor(["node"])["node"].Should().BeEqualTo(new PanelTrafficTotals(9, 23, 509, 923));
     }
 
+    [Test]
+    public async Task IncrementalReadOnlyReturnsChangedKeysInTheSameScope()
+    {
+        var ledger = new PanelTrafficLedger(new TestClock(), () => Task.FromResult(new List<PanelTrafficItem>()), _ => Task.CompletedTask);
+        await ledger.InitializeAsync();
+        ledger.Record("node", 100, 200);
+        ledger.Record("pool", 300, 400);
+        var (initialVersion, initialTotals) = ledger.ReadChangesFor(["node", "pool"], null);
+        await initialTotals!.Count.Should().BeEqualTo(2);
+
+        ledger.Record("unlisted", 500, 600);
+        var (unlistedVersion, unlistedChanges) = ledger.ReadChangesFor(["node", "pool"], initialVersion);
+        await unlistedChanges.Should().BeNull();
+
+        ledger.Record("node", 4, 9);
+        var (updatedVersion, changes) = ledger.ReadChangesFor(["node", "pool"], unlistedVersion);
+        await changes!.Count.Should().BeEqualTo(1);
+        await changes["node"].Should().BeEqualTo(new PanelTrafficTotals(104, 209, 104, 209));
+        await ledger.ReadChangesFor(["node", "pool"], updatedVersion).Changes.Should().BeNull();
+        await ledger.ReadChangesFor(["node", "pool"], initialVersion).Changes!["node"].Should().BeEqualTo(changes["node"]);
+        await ledger.ReadChangesFor(["pool"], null).Changes!["pool"].Should().BeEqualTo(initialTotals["pool"]);
+    }
+
+    [Test]
+    public async Task IncrementalReadClearsDailyCountsAtMidnightWithoutAdditionalTraffic()
+    {
+        var clock = new TestClock();
+        var ledger = new PanelTrafficLedger(clock, () => Task.FromResult(new List<PanelTrafficItem>()), _ => Task.CompletedTask);
+        await ledger.InitializeAsync();
+        ledger.Record("node", 100, 200);
+        var (version, _) = ledger.ReadChangesFor(["node"], null);
+
+        clock.UtcNow = clock.UtcNow.AddDays(1);
+        var (nextVersion, changes) = ledger.ReadChangesFor(["node"], version);
+        await changes!["node"].Should().BeEqualTo(new PanelTrafficTotals(0, 0, 100, 200));
+        await ledger.ReadChangesFor(["node"], nextVersion).Changes.Should().BeNull();
+    }
+
     private sealed class TestClock : TimeProvider
     {
         public DateTimeOffset UtcNow { get; set; } = new(2026, 12, 1, 17, 0, 0, TimeSpan.Zero);
