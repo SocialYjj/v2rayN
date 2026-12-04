@@ -56,7 +56,11 @@ public sealed record PanelPortWorkspace
         }
     }
 
-    public async Task SaveAsync()
+    public Task SaveAsync() => WriteStateAsync(null);
+
+    public Task SaveReplacementAsync() => WriteStateAsync(StatePath + ".previous-" + Guid.NewGuid().ToString("N"));
+
+    private async Task WriteStateAsync(string? backupPath)
     {
         var clear = JsonSerializer.SerializeToUtf8Bytes(this, PanelSubscription.JsonFormat);
         var path = StatePath;
@@ -65,7 +69,14 @@ public sealed record PanelPortWorkspace
         {
             var encrypted = ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser);
             await File.WriteAllBytesAsync(staged, encrypted).ConfigureAwait(false);
-            File.Move(staged, path, overwrite: true);
+            if (backupPath is not null)
+            {
+                File.Replace(staged, path, backupPath);
+            }
+            else
+            {
+                File.Move(staged, path, overwrite: true);
+            }
         }
         finally
         {

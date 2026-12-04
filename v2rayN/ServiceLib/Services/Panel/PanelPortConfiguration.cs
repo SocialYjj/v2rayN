@@ -17,6 +17,22 @@ public static class PanelPortConfiguration
         _ => core.ToString(),
     };
 
+    public static ECoreType? ProbeCoreFor(PanelTarget target, PanelPortBinding? savedBinding, IReadOnlySet<ECoreType> installed)
+    {
+        if (savedBinding is not null)
+        {
+            return installed.Contains(savedBinding.Core) && target.Supports(savedBinding.Core) ? savedBinding.Core : null;
+        }
+        foreach (var core in Cores)
+        {
+            if (installed.Contains(core) && target.Supports(core))
+            {
+                return core;
+            }
+        }
+        return null;
+    }
+
     public static void ValidatePorts(IEnumerable<PanelPortBinding> bindings)
     {
         var occupiedPorts = new HashSet<int>();

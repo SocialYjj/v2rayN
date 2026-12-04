@@ -92,6 +92,7 @@ public class DownloadService : IDisposable
 
     public async Task<double> MeasureDownloadSpeedAsync(string url, TimeSpan duration, CancellationToken cancellationToken)
     {
+        const int minimumSampleBytes = 10 * 1024;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(duration);
         using var client = new HttpClient(Handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
@@ -101,6 +102,11 @@ public class DownloadService : IDisposable
         {
             using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
+            if (response.Content.Headers.ContentLength is < minimumSampleBytes
+                || string.Equals(response.Content.Headers.ContentType?.MediaType, "text/html", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("测速地址未返回有效下载样本。");
+            }
             await using var download = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
             var buffer = new byte[64 * 1024];
             timer.Start();
@@ -116,6 +122,10 @@ public class DownloadService : IDisposable
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        if (timer.IsRunning && downloadedBytes < minimumSampleBytes)
+        {
+            throw new InvalidDataException("测速地址返回的有效下载量不足 10 KiB。");
+        }
         return downloadedBytes == 0 ? 0 : downloadedBytes / 1_000_000d / Math.Max(0.001, timer.Elapsed.TotalSeconds);
     }
 

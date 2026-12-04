@@ -662,15 +662,23 @@ public partial class MainWindowViewModel : MyReactiveObject
             _hasNextReloadJob = true;
             return;
         }
+        await ReloadCurrentProfileAsync();
+    }
 
-        if (DesignMode)
-        {
-            _reloadSemaphore.Release();
-            return;
-        }
+    public async Task<bool> ReloadAndCheckAsync()
+    {
+        await _reloadSemaphore.WaitAsync();
+        return await ReloadCurrentProfileAsync();
+    }
 
+    private async Task<bool> ReloadCurrentProfileAsync()
+    {
         try
         {
+            if (DesignMode)
+            {
+                return false;
+            }
             SetReloadEnabled(false);
 
             RxSchedulers.MainThreadScheduler.Schedule(() =>
@@ -684,20 +692,28 @@ public partial class MainWindowViewModel : MyReactiveObject
             if (profileItem == null)
             {
                 NoticeManager.Instance.Enqueue(ResUI.CheckServerSettings);
-                return;
+                return false;
             }
             var allResult = await CoreConfigContextBuilder.BuildAll(_config, profileItem);
             if (NoticeManager.Instance.NotifyValidatorResult(allResult.CombinedValidatorResult) && !allResult.Success)
             {
-                return;
+                return false;
             }
 
-            await Task.Run(async () =>
+            var started = await Task.Run(async () =>
             {
-                await LoadCore(allResult.MainResult.Context, allResult.PreSocksResult?.Context);
+                if (!await CoreManager.Instance.LoadCore(allResult.MainResult.Context, allResult.PreSocksResult?.Context))
+                {
+                    return false;
+                }
                 await SysProxyHandler.UpdateSysProxy(_config, false);
                 await Task.Delay(1000);
+                return CoreManager.Instance.HasRunningCore;
             });
+            if (!started)
+            {
+                return false;
+            }
             RxSchedulers.MainThreadScheduler.Schedule(async () =>
             {
                 var result = await StatusBarViewModel.TestServerAvailability();
@@ -730,6 +746,7 @@ public partial class MainWindowViewModel : MyReactiveObject
             }
 
             ReloadResult(showClashUI);
+            return true;
         }
         finally
         {
@@ -759,11 +776,6 @@ public partial class MainWindowViewModel : MyReactiveObject
     private void SetReloadEnabled(bool enabled)
     {
         RxSchedulers.MainThreadScheduler.Schedule(() => BlReloadEnabled = enabled);
-    }
-
-    private async Task LoadCore(CoreConfigContext? mainContext, CoreConfigContext? preContext)
-    {
-        await CoreManager.Instance.LoadCore(mainContext, preContext);
     }
 
     #endregion core job

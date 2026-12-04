@@ -71,6 +71,7 @@ internal sealed record PanelPoolSettings(string Name, string Strategy, IReadOnly
         {
             SchemaVersion = snapshot.SchemaVersion,
             Name = snapshot.Name,
+            SubjectId = snapshot.SubjectId,
             Targets = snapshot.Targets,
             Mihomo = new PanelMihomo { Proxies = snapshot.Mihomo.Proxies, ProxyGroups = groups },
         };

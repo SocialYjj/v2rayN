@@ -95,25 +95,25 @@ public partial class PanelPortsView
             var activeBindings = _runtime?.ActiveBindings ?? [];
             // The main SOCKS port follows application routing and doesn't identify a specific outbound.
             var runningPorts = (_runtime?.ProbeBindingsFor(workspace) ?? []).GroupBy(binding => binding.TargetId)
-                .ToDictionary(group => group.Key, group => group.Min(binding => binding.Port), StringComparer.Ordinal);
-            int RunningPort(TargetRow row) => runningPorts.GetValueOrDefault(row.Id);
+                .ToDictionary(group => group.Key, group => group.MinBy(binding => binding.Port)!, StringComparer.Ordinal);
 
             var pageSize = Math.Clamp(ConfigTextHandler.Config.SpeedTestItem.SpeedTestPageSize ?? 24, 1, 32);
             var probes = new PanelProbePorts(workspace, activeBindings);
-            var warmTargets = targets.Where(row => RunningPort(row) > 0).ToArray();
+            var warmTargets = targets.Where(row => runningPorts.ContainsKey(row.Id)).ToArray();
             using var probeSlots = new SemaphoreSlim(concurrency, concurrency);
             await Task.WhenAll(
-                MeasureTargetsAsync(warmTargets, concurrency, row => MeasurePortAsync(row, RunningPort(row)),
+                MeasureTargetsAsync(warmTargets, concurrency, row => MeasurePortAsync(row, runningPorts[row.Id]),
                     markUnavailable, report, token),
                 MeasureColdTargetsAsync());
             return probes.CoreFailureNotice;
 
-            async Task<TargetMeasurement> MeasurePortAsync(TargetRow row, int port)
+            async Task<TargetMeasurement> MeasurePortAsync(TargetRow row, PanelPortBinding binding)
             {
                 await probeSlots.WaitAsync(token);
                 try
                 {
-                    return await measure(row, port, token);
+                    var reading = await measure(row, binding.Port, token);
+                    return reading with { Label = $"{reading.Label} · {PanelPortConfiguration.CoreLabel(binding.Core)}" };
                 }
                 finally
                 {
@@ -123,7 +123,7 @@ public partial class PanelPortsView
 
             async Task MeasureColdTargetsAsync()
             {
-                foreach (var page in targets.Where(row => RunningPort(row) <= 0).Chunk(pageSize))
+                foreach (var page in targets.Where(row => !runningPorts.ContainsKey(row.Id)).Chunk(pageSize))
                 {
                     token.ThrowIfCancellationRequested();
                     var profiles = page.Select(row => row.Target!).ToArray();
@@ -132,12 +132,12 @@ public partial class PanelPortsView
                     {
                         await MeasureTargetsAsync(page, concurrency, row =>
                         {
-                            if (temporaryPorts.GetPort(row.Id) is > 0 and var port)
+                            if (temporaryPorts.GetBinding(row.Id) is { } binding)
                             {
-                                return MeasurePortAsync(row, port);
+                                return MeasurePortAsync(row, binding);
                             }
                             markUnavailable(row);
-                            return Task.FromResult(TargetMeasurement.Unavailable);
+                            return Task.FromResult(new TargetMeasurement(false, "-1（没有可用的检测内核或端口）"));
                         }, markUnavailable, report, token);
                     }
                     finally
@@ -240,7 +240,8 @@ public partial class PanelPortsView
                     token.ThrowIfCancellationRequested();
                     markUnavailable(target);
                     Logging.SaveLog(nameof(PanelPortsView), error);
-                    reading = TargetMeasurement.Unavailable;
+                    reading = error is InvalidDataException
+                        ? new TargetMeasurement(false, $"-1（{error.Message}）") : TargetMeasurement.Unavailable;
                 }
                 report(reading);
             }

@@ -1,3 +1,5 @@
+using ServiceLib.Services.Panel;
+
 namespace ServiceLib.Services.GitHub;
 
 /// <summary>
@@ -5,6 +7,14 @@ namespace ServiceLib.Services.GitHub;
 /// </summary>
 public class GitHubReleaseSource(DownloadService downloadService, Func<GitHubReleaseProgress, Task>? progressFunc = null)
 {
+    public async Task<string?> GetLatestPanelTag(CoreInfo coreInfo, bool preRelease, CancellationToken cancellationToken)
+    {
+        await Report(coreInfo, EGitHubReleaseStage.ReleasesApi);
+        var releaseJson = await downloadService.TryDownloadString(coreInfo.ReleaseApiUrl, cancellationToken);
+        return releaseJson.IsNullOrEmpty() ? null
+            : PanelReleaseChannel.FindLatestTag(JsonUtils.Deserialize<List<GitHubRelease>>(releaseJson) ?? [], preRelease);
+    }
+
     public async Task<string?> GetLatestTag(CoreInfo coreInfo, bool preRelease, CancellationToken cancellationToken = default)
     {
         if (preRelease || coreInfo.LockedMaxVersion != null)

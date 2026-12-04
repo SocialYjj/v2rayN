@@ -1,3 +1,5 @@
+using ServiceLib.Services.Panel;
+
 namespace ServiceLib.Manager;
 
 public sealed class CoreInfoManager
@@ -303,13 +305,17 @@ public sealed class CoreInfoManager
 
     private static string GetCoreUrl(ECoreType eCoreType)
     {
-        return $"{Global.GithubUrl}/{Global.CoreUrls[eCoreType]}/releases";
+        return $"{Global.GithubUrl}/{GetCoreRepository(eCoreType)}/releases";
     }
 
     private static string GetGitInfoRefsUrl(ECoreType eCoreType)
     {
-        return $"{Global.GithubUrl}/{Global.CoreUrls[eCoreType]}.git/info/refs?service=git-upload-pack";
+        return $"{Global.GithubUrl}/{GetCoreRepository(eCoreType)}.git/info/refs?service=git-upload-pack";
     }
+
+    private static string GetCoreRepository(ECoreType type) =>
+        type == ECoreType.v2rayN && PanelReleaseChannel.CurrentVersion is not null
+            ? PanelReleaseChannel.Repository : Global.CoreUrls[type];
 
     private static List<string>? GetMihomoCoreExes()
     {

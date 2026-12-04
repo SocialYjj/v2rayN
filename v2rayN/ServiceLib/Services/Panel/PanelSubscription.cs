@@ -8,6 +8,7 @@ public sealed class PanelSnapshot
 {
     public required int SchemaVersion { get; init; }
     public required string Name { get; init; }
+    public string? SubjectId { get; init; }
     public required List<PanelTarget> Targets { get; init; }
     public required PanelMihomo Mihomo { get; init; }
 }
@@ -104,6 +105,12 @@ public sealed class PanelSubscription
     }
 
     public bool Matches(PanelSubscription other) => Endpoint == other.Endpoint && _token == other._token;
+
+    public bool SharesWorkspace(PanelSubscription other, PanelSnapshot current, PanelSnapshot received) =>
+        Endpoint == other.Endpoint
+        && (current.SubjectId is { Length: > 0 } existing && received.SubjectId is { Length: > 0 } incoming
+            ? string.Equals(existing, incoming, StringComparison.Ordinal)
+            : _token == other._token);
 
     public async Task<PanelSnapshot> DownloadAsync(CancellationToken cancellationToken)
     {

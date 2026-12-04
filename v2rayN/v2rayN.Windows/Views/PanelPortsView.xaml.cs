@@ -131,20 +131,47 @@ public partial class PanelPortsView : UserControl, IDisposable
         {
             var source = PanelSubscription.FromLink(link);
             var snapshot = await source.DownloadAsync(_lifetime.Token);
-            var nextWorkspace = _workspace is { } current && source.Matches(PanelSubscription.FromLink(current.Link))
-                ? current with { Link = link, Snapshot = snapshot }
-                : new PanelPortWorkspace
+            var current = _workspace;
+            var previousSource = current is not null ? PanelSubscription.FromLink(current.Link) : null;
+            var replaced = current is not null && !source.SharesWorkspace(previousSource!, current.Snapshot, snapshot);
+            PanelPortWorkspace nextWorkspace;
+            if (current is null || replaced)
+            {
+                nextWorkspace = new PanelPortWorkspace
                 {
                     Link = link,
                     Snapshot = snapshot,
                     Bindings = SuggestedBindings(snapshot),
-                    StartPortsWithApp = _workspace?.StartPortsWithApp ?? false,
+                    StartPortsWithApp = current?.StartPortsWithApp ?? false,
                 };
-            await SaveWorkspaceAsync(nextWorkspace);
+            }
+            else
+            {
+                nextWorkspace = current with { Link = link, Snapshot = snapshot };
+                if (!source.Matches(previousSource!))
+                {
+                    var targetsById = snapshot.Targets.ToDictionary(target => target.Id, StringComparer.Ordinal);
+                    nextWorkspace = nextWorkspace with
+                    {
+                        Bindings = current.Bindings.Where(binding => targetsById.TryGetValue(binding.TargetId, out var target)
+                            && target.Supports(binding.Core)).ToList(),
+                    };
+                }
+            }
+
+            if (replaced)
+            {
+                await nextWorkspace.SaveReplacementAsync();
+                _workspace = nextWorkspace;
+            }
+            else
+            {
+                await SaveWorkspaceAsync(nextWorkspace);
+            }
             subscriptionLink.Clear();
             await RefreshTargetsAsync();
-            var pending = _runtime?.ActiveBindings.Count > 0 ? " 点击「启动 / 应用全部」可应用新快照。" : "";
-            return SubscriptionStatus() + pending;
+            var previousSaved = replaced ? " 订阅身份不同或无法确认，原工作区已在配置目录加密备份。" : "";
+            return SubscriptionStatus() + previousSaved + " 点击「启动 / 应用全部」可应用新快照。";
         });
     }
 
@@ -407,12 +434,18 @@ public partial class PanelPortsView : UserControl, IDisposable
     }
 
     private Task StartConfiguredPortsAsync(PanelPortWorkspace workspace) =>
-        RunOperationAsync("正在校验并启动本地端口…", async () =>
+        RunOperationAsync("正在应用订阅配置…", async () =>
         {
+            var primaryStatus = await PanelPrimaryProfile.RefreshActiveAsync(workspace, _activatePrimary);
+            if (workspace.Bindings.Count == 0 && _runtime is null)
+            {
+                return primaryStatus + "没有要启动的独立端口。";
+            }
             _runtime ??= new PanelPortRuntime(PanelTrafficLedger.Instance);
             await Task.Run(() => _runtime.ApplyAsync(workspace, workspace.Bindings, _lifetime.Token));
             var active = _runtime.ActiveBindings;
-            return $"{active.Count} 个 SOCKS5 端口已监听 127.0.0.1，使用 {active.Select(binding => binding.Core).Distinct().Count()} 种内核。";
+            return primaryStatus + (active.Count == 0 ? "独立端口已停止。"
+                : $"{active.Count} 个 SOCKS5 端口已监听 127.0.0.1，使用 {active.Select(binding => binding.Core).Distinct().Count()} 种内核。");
         });
 
     private async void StopPorts(object sender, RoutedEventArgs e)

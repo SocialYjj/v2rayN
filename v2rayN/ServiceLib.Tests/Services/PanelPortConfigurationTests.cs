@@ -54,10 +54,38 @@ public class PanelPortConfigurationTests
         }
     }
 
-    private static PanelSnapshot Snapshot() => new()
+    [Test]
+    public async Task ColdProbeUsesTheSavedCoreAndDoesNotFallBackToAnotherCore()
+    {
+        var target = Snapshot().Targets[0];
+        var mihomo = new PanelPortBinding(42000, target.Id, ECoreType.mihomo);
+        var installed = new HashSet<ECoreType>([ECoreType.Xray, ECoreType.mihomo]);
+        await PanelPortConfiguration.ProbeCoreFor(target, mihomo, installed).Should().BeEqualTo(ECoreType.mihomo);
+        installed.Remove(ECoreType.mihomo);
+        await PanelPortConfiguration.ProbeCoreFor(target, mihomo, installed).Should().BeNull();
+        await PanelPortConfiguration.ProbeCoreFor(target, null, installed).Should().BeEqualTo(ECoreType.Xray);
+    }
+
+    [Test]
+    public async Task TokenRotationReusesSettingsOnlyForTheSameSubjectAndEndpoint()
+    {
+        var previous = PanelSubscription.FromLink("https://example.test/sub?token=previous");
+        var rotated = PanelSubscription.FromLink("https://example.test/sub?token=rotated");
+        var other = PanelSubscription.FromLink("https://another.example.test/sub?token=rotated");
+        var current = Snapshot("user:one");
+        await previous.SharesWorkspace(rotated, current, Snapshot("user:one")).Should().BeTrue();
+        await previous.SharesWorkspace(rotated, current, Snapshot("user:other")).Should().BeFalse();
+        await previous.SharesWorkspace(other, current, Snapshot("user:one")).Should().BeFalse();
+        await previous.SharesWorkspace(rotated, Snapshot(), current).Should().BeFalse();
+        await previous.SharesWorkspace(previous, Snapshot(), current).Should().BeTrue();
+        await previous.SharesWorkspace(previous, current, Snapshot("user:other")).Should().BeFalse();
+    }
+
+    private static PanelSnapshot Snapshot(string? subjectId = null) => new()
     {
         SchemaVersion = 1,
         Name = "Fixture",
+        SubjectId = subjectId,
         Targets =
         [
             new()

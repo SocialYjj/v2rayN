@@ -13,7 +13,7 @@ internal sealed class PanelProbePorts(PanelPortWorkspace workspace, IReadOnlyLis
         var batch = new Batch();
         try
         {
-            var bindings = PanelLocalPorts.CreateProbeBindings(targets, workspace.Bindings.Concat(activeBindings),
+            var bindings = PanelLocalPorts.CreateProbeBindings(targets, workspace.Bindings, activeBindings,
                 _unavailableCores.Keys.ToHashSet());
             foreach (var core in bindings.GroupBy(binding => binding.Core))
             {
@@ -36,9 +36,9 @@ internal sealed class PanelProbePorts(PanelPortWorkspace workspace, IReadOnlyLis
     internal sealed class Batch : IDisposable
     {
         private readonly List<PanelPortRuntime> _runtimes = [];
-        private readonly Dictionary<string, int> _ports = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, PanelPortBinding> _ports = new(StringComparer.Ordinal);
 
-        public int GetPort(string targetId) => _ports.GetValueOrDefault(targetId);
+        public PanelPortBinding? GetBinding(string targetId) => _ports.GetValueOrDefault(targetId);
 
         public async Task OpenAsync(PanelPortWorkspace workspace, PanelPortBinding[] bindings, CancellationToken cancellationToken)
         {
@@ -55,7 +55,7 @@ internal sealed class PanelProbePorts(PanelPortWorkspace workspace, IReadOnlyLis
             _runtimes.Add(runtime);
             foreach (var binding in bindings)
             {
-                _ports.Add(binding.TargetId, binding.Port);
+                _ports.Add(binding.TargetId, binding);
             }
         }
 

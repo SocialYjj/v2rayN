@@ -184,10 +184,8 @@ public partial class MainWindow
     private async Task ActivatePanelPrimaryAsync(string link, PanelTarget target)
     {
         var viewModel = ViewModel ?? throw new InvalidOperationException();
-        var profile = await PanelPrimaryProfile.SaveAsync(link, target);
-        await ConfigTextHandler.SetDefaultServerIndex(profile.IndexId);
+        await PanelPrimaryProfile.ActivateAsync(link, target, viewModel.ReloadAndCheckAsync);
         await viewModel.ProfilesViewModel.RefreshServers();
-        await viewModel.Reload();
     }
 
     private void OnProgramStarted(object state, bool timeout)

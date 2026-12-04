@@ -138,6 +138,12 @@ public class ProfileExManager
         }
     }
 
+    public (int Delay, decimal Speed, string? IpInfo, string? Message) ReadMeasurements(string indexId)
+    {
+        var entry = GetProfileExItem(indexId);
+        return (entry.Delay, entry.Speed, entry.IpInfo, entry.Message);
+    }
+
     public void SetTestDelay(string indexId, int delay)
     {
         var profileEx = GetProfileExItem(indexId);

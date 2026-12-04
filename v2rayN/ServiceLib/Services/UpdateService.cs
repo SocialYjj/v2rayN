@@ -1,3 +1,5 @@
+using ServiceLib.Services.Panel;
+
 namespace ServiceLib.Services;
 
 public partial class UpdateService(DownloadService downloadService, Config config, Func<bool, string, Task> updateFunc)
@@ -189,7 +191,9 @@ public partial class UpdateService(DownloadService downloadService, Config confi
             return new UpdateResult(false, "");
         }
 
-        var tagName = await ReleaseSource.GetLatestTag(coreInfo, preRelease, cancellationToken);
+        var tagName = type == ECoreType.v2rayN && PanelReleaseChannel.CurrentVersion is not null
+            ? await ReleaseSource.GetLatestPanelTag(coreInfo, preRelease, cancellationToken)
+            : await ReleaseSource.GetLatestTag(coreInfo, preRelease, cancellationToken);
         if (string.IsNullOrEmpty(tagName))
         {
             return new UpdateResult(false, "");
@@ -323,7 +327,7 @@ public partial class UpdateService(DownloadService downloadService, Config confi
                 _ => null,
             };
 
-            if (coreInfo?.CoreType != ECoreType.v2rayN)
+            if (coreInfo?.CoreType != ECoreType.v2rayN || PanelReleaseChannel.CurrentVersion is not null)
             {
                 return url;
             }

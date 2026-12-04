@@ -74,10 +74,6 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
 
     public Task ApplyAsync(PanelPortWorkspace workspace, IReadOnlyList<PanelPortBinding> bindings, CancellationToken cancellationToken)
     {
-        if (bindings.Count == 0)
-        {
-            throw new InvalidDataException("请先绑定至少一个本地端口。");
-        }
         var cores = _running.Keys.Union(bindings.Select(binding => binding.Core)).ToArray();
         return ReconcileAsync(workspace, bindings, cores, cancellationToken);
     }
