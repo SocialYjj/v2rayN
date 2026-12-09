@@ -5,6 +5,35 @@ namespace ServiceLib.Tests.Services;
 public class PanelBindingBatchTests
 {
     [Test]
+    public async Task AppliesValidBindingsWithoutReusingRejectedSubsetsOrBlockingOtherCores()
+    {
+        var first = new PanelPortBinding(42000, "first", ECoreType.Xray);
+        var missing = new PanelPortBinding(42001, "missing", ECoreType.Xray);
+        var second = new PanelPortBinding(42002, "second", ECoreType.Xray);
+        var unavailable = new PanelPortBinding(42003, "unavailable", ECoreType.sing_box);
+        var pool = new PanelPortBinding(42004, "pool", ECoreType.mihomo);
+        var applied = new Dictionary<ECoreType, PanelPortBinding[]>();
+
+        var failures = await PanelBindingBatch.ApplyAsync([first, missing, second, unavailable, pool], (core, bindings, _) =>
+        {
+            if (bindings.Contains(missing))
+            {
+                throw new InvalidDataException("Target removed.");
+            }
+            if (core == ECoreType.sing_box)
+            {
+                throw new PanelCoreUnavailableException("Core unavailable.");
+            }
+            applied[core] = bindings;
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+
+        await applied[ECoreType.Xray].SequenceEqual([first, second]).Should().BeTrue();
+        await applied[ECoreType.mihomo].Single().Should().BeEqualTo(pool);
+        await failures.Select(failure => failure.Binding).SequenceEqual([missing, unavailable]).Should().BeTrue();
+    }
+
+    [Test]
     public async Task KeepsValidBindingsWhenAStoredTargetWasRemoved()
     {
         var node = new PanelTarget

@@ -55,6 +55,16 @@ public partial class PanelPortsView : UserControl, IDisposable
         IsVisibleChanged += RefreshPrimaryOnVisibility;
     }
 
+    private PanelPortRuntime GetOrCreateRuntime()
+    {
+        if (_runtime is null)
+        {
+            _runtime = new PanelPortRuntime(PanelTrafficLedger.Instance);
+            _ = _runtime.MonitorUnexpectedExitsAsync(_lifetime.Token);
+        }
+        return _runtime;
+    }
+
     private async void RefreshPrimaryOnVisibility(object sender, DependencyPropertyChangedEventArgs e)
     {
         _statusTimer.IsEnabled = IsVisible;
@@ -97,20 +107,10 @@ public partial class PanelPortsView : UserControl, IDisposable
         {
             await RunOperationAsync("正在恢复本地端口…", async () =>
             {
-                _runtime ??= new PanelPortRuntime(PanelTrafficLedger.Instance);
-                var failures = await Task.Run(() => _runtime.RestoreBindingsAsync(workspace, _lifetime.Token));
-                var summary = $"已恢复 {_runtime.ActiveBindings.Count} 个 SOCKS5 端口。";
-                if (failures.Count == 0)
-                {
-                    return summary;
-                }
-                foreach (var failure in failures)
-                {
-                    Logging.SaveLog($"本地端口 {failure.Binding.Port} 未恢复：{failure.Reason}");
-                }
-                var details = string.Join("；", failures.Take(3).Select(failure => $"{failure.Binding.Port}：{failure.Reason}"));
-                var extra = failures.Count > 3 ? "其余端口见日志。" : "";
-                return $"{summary} {failures.Count} 个未恢复：{details}{extra}";
+                var runtime = GetOrCreateRuntime();
+                var failures = await Task.Run(() => runtime.ApplyConfiguredBindingsAsync(workspace, _lifetime.Token));
+                var summary = $"已恢复 {runtime.ActiveBindings.Count} 个 SOCKS5 端口。";
+                return summary + DescribeBindingFailures(failures);
             });
             Logging.SaveLog($"启动软件时开启本地端口 - {statusText.Text}");
         }
@@ -268,8 +268,8 @@ public partial class PanelPortsView : UserControl, IDisposable
         {
             var binding = editor.ReadBinding();
             await PersistBindingAsync(workspace, editor, binding);
-            _runtime ??= new PanelPortRuntime(PanelTrafficLedger.Instance);
-            await Task.Run(() => _runtime.StartBindingAsync(workspace, binding, _lifetime.Token));
+            var runtime = GetOrCreateRuntime();
+            await Task.Run(() => runtime.StartBindingAsync(workspace, binding, _lifetime.Token));
             return $"端口 {binding.Port} 已监听。";
         });
     }
@@ -436,17 +436,42 @@ public partial class PanelPortsView : UserControl, IDisposable
     private Task StartConfiguredPortsAsync(PanelPortWorkspace workspace) =>
         RunOperationAsync("正在应用订阅配置…", async () =>
         {
-            var primaryStatus = await PanelPrimaryProfile.RefreshActiveAsync(workspace, _activatePrimary);
+            string primaryStatus;
+            try
+            {
+                primaryStatus = await PanelPrimaryProfile.RefreshActiveAsync(workspace, _activatePrimary);
+            }
+            catch (Exception error) when (error is InvalidDataException or IOException or JsonException or Win32Exception
+                or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+            {
+                Logging.SaveLog(nameof(PanelPortsView), error);
+                primaryStatus = error is InvalidDataException ? $"主节点更新失败：{error.Message} " : "主节点更新失败，详情见日志。";
+            }
             if (workspace.Bindings.Count == 0 && _runtime is null)
             {
                 return primaryStatus + "没有要启动的独立端口。";
             }
-            _runtime ??= new PanelPortRuntime(PanelTrafficLedger.Instance);
-            await Task.Run(() => _runtime.ApplyAsync(workspace, workspace.Bindings, _lifetime.Token));
-            var active = _runtime.ActiveBindings;
-            return primaryStatus + (active.Count == 0 ? "独立端口已停止。"
-                : $"{active.Count} 个 SOCKS5 端口已监听 127.0.0.1，使用 {active.Select(binding => binding.Core).Distinct().Count()} 种内核。");
+            var runtime = GetOrCreateRuntime();
+            var failures = await Task.Run(() => runtime.ApplyConfiguredBindingsAsync(workspace, _lifetime.Token));
+            var active = runtime.ActiveBindings;
+            var portStatus = active.Count == 0 ? "没有正在监听的独立端口。"
+                : $"{active.Count} 个 SOCKS5 端口已监听 127.0.0.1，使用 {active.Select(binding => binding.Core).Distinct().Count()} 种内核。";
+            return primaryStatus + portStatus + DescribeBindingFailures(failures);
         });
+
+    private static string DescribeBindingFailures(IReadOnlyList<PanelBindingFailure> failures)
+    {
+        if (failures.Count == 0)
+        {
+            return "";
+        }
+        foreach (var failure in failures)
+        {
+            Logging.SaveLog($"本地端口 {failure.Binding.Port} 未应用：{failure.Reason}");
+        }
+        var details = string.Join("；", failures.Take(3).Select(failure => $"{failure.Binding.Port}：{failure.Reason}"));
+        return $" {failures.Count} 个绑定未应用：{details}{(failures.Count > 3 ? "；其余端口见日志。" : "。")}";
+    }
 
     private async void StopPorts(object sender, RoutedEventArgs e)
     {

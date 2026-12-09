@@ -9,6 +9,26 @@ public sealed record PanelBindingBatchOutcome(IReadOnlyList<PanelBindingFailure>
 
 public static class PanelBindingBatch
 {
+    public static async Task<IReadOnlyList<PanelBindingFailure>> ApplyAsync(
+        IReadOnlyList<PanelPortBinding> bindings,
+        Func<ECoreType, PanelPortBinding[], CancellationToken, Task> applyCore,
+        CancellationToken cancellationToken)
+    {
+        var failures = new List<PanelBindingFailure>();
+        foreach (var group in bindings.GroupBy(binding => binding.Core))
+        {
+            PanelPortBinding[] applied = [];
+            var outcome = await StartAsync(group.ToArray(), async (subset, token) =>
+            {
+                var desired = applied.Concat(subset).ToArray();
+                await applyCore(group.Key, desired, token).ConfigureAwait(false);
+                applied = desired;
+            }, cancellationToken).ConfigureAwait(false);
+            failures.AddRange(outcome.Failures);
+        }
+        return failures;
+    }
+
     public static async Task<PanelBindingBatchOutcome> StartAsync(
         PanelPortBinding[] bindings,
         Func<PanelPortBinding[], CancellationToken, Task> startBindings,

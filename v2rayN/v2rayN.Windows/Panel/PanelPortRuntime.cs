@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using ServiceLib.Services;
 using ServiceLib.Services.Panel;
 
@@ -8,7 +9,9 @@ namespace v2rayN.Panel;
 internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDisposable
 {
     private readonly WindowsJobService _job = new();
-    private Dictionary<ECoreType, RunningCore> _running = [];
+    private readonly SemaphoreSlim _coreChanges = new(1);
+    private volatile Dictionary<ECoreType, RunningCore> _running = [];
+    private bool _disposed;
 
     public IReadOnlyList<PanelPortBinding> ActiveBindings => _running.Values.Where(core => core.IsRunning)
         .SelectMany(core => core.Bindings).ToArray();
@@ -33,7 +36,11 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
         return ReferenceEquals(selections, ActiveMihomoSelections) ? groups : [];
     }
 
-    public async Task<bool> ApplyPoolPreferenceAsync(PanelPortWorkspace workspace, string groupName, CancellationToken cancellationToken)
+    public Task<bool> ApplyPoolPreferenceAsync(PanelPortWorkspace workspace, string groupName, CancellationToken cancellationToken) =>
+        ChangeCoresAsync(() => ApplyPoolPreferenceToCoreAsync(workspace, groupName, cancellationToken), cancellationToken);
+
+    private async Task<bool> ApplyPoolPreferenceToCoreAsync(
+        PanelPortWorkspace workspace, string groupName, CancellationToken cancellationToken)
     {
         if (_running.GetValueOrDefault(ECoreType.mihomo) is not { IsRunning: true, MihomoSelections: { } controller } launch
             || !controller.GroupNames.Contains(groupName, StringComparer.Ordinal)
@@ -53,7 +60,7 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
 
         if (current.Strategy != requested.Strategy)
         {
-            await ReconcileAsync(nextWorkspace, launch.Bindings, [ECoreType.mihomo], cancellationToken).ConfigureAwait(false);
+            await ReconcileCoresAsync(nextWorkspace, launch.Bindings, [ECoreType.mihomo], cancellationToken).ConfigureAwait(false);
             return true;
         }
         if (current.PreferredMember != requested.PreferredMember && requested.CanChooseMember)
@@ -72,52 +79,57 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
         return true;
     }
 
-    public Task ApplyAsync(PanelPortWorkspace workspace, IReadOnlyList<PanelPortBinding> bindings, CancellationToken cancellationToken)
+    public Task ApplyAsync(PanelPortWorkspace workspace, IReadOnlyList<PanelPortBinding> bindings, CancellationToken cancellationToken) => ChangeCoresAsync(() =>
     {
         var cores = _running.Keys.Union(bindings.Select(binding => binding.Core)).ToArray();
-        return ReconcileAsync(workspace, bindings, cores, cancellationToken);
-    }
+        return ReconcileCoresAsync(workspace, bindings, cores, cancellationToken);
+    }, cancellationToken);
 
-    public async Task<IReadOnlyList<PanelBindingFailure>> RestoreBindingsAsync(
-        PanelPortWorkspace workspace, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<PanelBindingFailure>> ApplyConfiguredBindingsAsync(
+        PanelPortWorkspace workspace, CancellationToken cancellationToken) => ChangeCoresAsync<IReadOnlyList<PanelBindingFailure>>(async () =>
     {
-        var failureReasons = new Dictionary<PanelPortBinding, string>();
-        foreach (var group in workspace.Bindings.GroupBy(binding => binding.Core))
+        var source = PanelSubscription.FromLink(workspace.Link);
+        var targets = workspace.Snapshot.Targets.ToDictionary(target => target.Id, StringComparer.Ordinal);
+        var desired = workspace.Bindings.ToHashSet();
+        // Release obsolete ports before another core tries to claim them. Never
+        // roll back to a binding that is no longer requested or authorized.
+        var obsoleteCores = _running.Where(entry =>
         {
-            var core = group.Key;
-            var restored = await PanelBindingBatch.StartAsync(group.ToArray(), (bindings, token) =>
-            {
-                var desired = ActiveBindings.Where(binding => binding.Core == core).Concat(bindings).Distinct().ToArray();
-                return ReconcileAsync(workspace, desired, [core], token);
-            }, cancellationToken).ConfigureAwait(false);
-            foreach (var failure in restored.Failures)
-            {
-                failureReasons[failure.Binding] = failure.Reason;
-            }
+            var launch = entry.Value;
+            return !source.SharesWorkspace(PanelSubscription.FromLink(launch.Workspace.Link), launch.Workspace.Snapshot, workspace.Snapshot)
+                || launch.Bindings.Any(binding => !desired.Contains(binding)
+                    || !targets.TryGetValue(binding.TargetId, out var target) || !target.Supports(binding.Core));
+        }).Select(entry => entry.Key).ToArray();
+        if (obsoleteCores.Length > 0)
+        {
+            await ReconcileCoresAsync(workspace, [], obsoleteCores, cancellationToken).ConfigureAwait(false);
         }
-        var active = ActiveBindings.ToHashSet();
-        return workspace.Bindings.Where(binding => !active.Contains(binding))
-            .Select(binding => new PanelBindingFailure(binding,
-                failureReasons.GetValueOrDefault(binding, "内核未能保持该端口监听。"))).ToArray();
-    }
 
-    public Task StartBindingAsync(PanelPortWorkspace workspace, PanelPortBinding binding, CancellationToken cancellationToken)
+        var failures = await PanelBindingBatch.ApplyAsync(workspace.Bindings,
+            (core, bindings, token) => ReconcileCoresAsync(workspace, bindings, [core], token), cancellationToken).ConfigureAwait(false);
+        var reported = failures.Select(failure => failure.Binding).ToHashSet();
+        var active = ActiveBindings.ToHashSet();
+        return [.. failures, .. workspace.Bindings.Where(binding => !active.Contains(binding) && !reported.Contains(binding))
+            .Select(binding => new PanelBindingFailure(binding, "内核未能保持该端口监听。"))];
+    }, cancellationToken);
+
+    public Task StartBindingAsync(PanelPortWorkspace workspace, PanelPortBinding binding, CancellationToken cancellationToken) => ChangeCoresAsync(() =>
     {
         var bindings = ActiveBindings.Where(active => active.Core == binding.Core).Append(binding).Distinct().ToArray();
-        return ReconcileAsync(workspace, bindings, [binding.Core], cancellationToken);
-    }
+        return ReconcileCoresAsync(workspace, bindings, [binding.Core], cancellationToken);
+    }, cancellationToken);
 
-    public Task StopBindingAsync(PanelPortBinding binding, CancellationToken cancellationToken)
+    public Task StopBindingAsync(PanelPortBinding binding, CancellationToken cancellationToken) => ChangeCoresAsync(() =>
     {
         if (!_running.TryGetValue(binding.Core, out var running) || !running.Bindings.Contains(binding))
         {
             return Task.CompletedTask;
         }
-        var remaining = running.IsRunning ? running.Bindings.Where(active => active != binding).ToArray() : [];
-        return ReconcileAsync(running.Workspace, remaining, [binding.Core], cancellationToken);
-    }
+        var remaining = running.Bindings.Where(active => active != binding).ToArray();
+        return ReconcileCoresAsync(running.Workspace, remaining, [binding.Core], cancellationToken);
+    }, cancellationToken);
 
-    private async Task ReconcileAsync(
+    private async Task ReconcileCoresAsync(
         PanelPortWorkspace workspace, IReadOnlyList<PanelPortBinding> bindings,
         IReadOnlyCollection<ECoreType> cores, CancellationToken cancellationToken)
     {
@@ -274,7 +286,91 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
     private static bool ChangedPoolPreferences(PanelPortWorkspace current, PanelPortWorkspace desired, IReadOnlyList<string> groupNames) =>
         groupNames.Any(name => current.PoolPreferences.GetValueOrDefault(name) != desired.PoolPreferences.GetValueOrDefault(name));
 
-    public async Task StopAsync()
+    public async Task MonitorUnexpectedExitsAsync(CancellationToken cancellationToken)
+    {
+        using var interval = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        try
+        {
+            while (await interval.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (_running.Count > 0)
+                {
+                    await ChangeCoresAsync(() => RecoverExitedCoresAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            Logging.SaveLog("聚合面板内核监控已停止。", error);
+        }
+    }
+
+    private async Task RecoverExitedCoresAsync(CancellationToken cancellationToken)
+    {
+        foreach (var launch in _running.Values)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var now = Environment.TickCount64;
+            if (!launch.NeedsRecovery(now))
+            {
+                continue;
+            }
+            var coreLabel = PanelPortConfiguration.CoreLabel(launch.Configuration.Core);
+            try
+            {
+                if (launch.Process is not null)
+                {
+                    Logging.SaveLog($"聚合面板 {coreLabel} 内核意外退出。");
+                    launch.RecordUnexpectedExit(now);
+                    await launch.StopAsync().ConfigureAwait(false);
+                }
+                if (!launch.CanRestart(now))
+                {
+                    if (launch.RecoveryExhausted)
+                    {
+                        Logging.SaveLog($"聚合面板 {coreLabel} 已达到自动恢复次数上限，请手动应用端口。");
+                    }
+                    continue;
+                }
+                launch.RecordRecoveryAttempt(now);
+                PanelLocalPorts.EnsureSeparateFromMain(launch.Bindings);
+                await StartAsync(launch, cancellationToken).ConfigureAwait(false);
+                Logging.SaveLog($"聚合面板 {coreLabel} 已自动恢复 {launch.Bindings.Count} 个端口。");
+            }
+            catch (Exception error) when (error is InvalidDataException or IOException or Win32Exception
+                or UnauthorizedAccessException or InvalidOperationException or ArgumentException or JsonException)
+            {
+                var message = launch.RecoveryExhausted ? "已达到恢复次数上限，请手动应用端口。" : "稍后重试。";
+                Logging.SaveLog($"聚合面板 {coreLabel} 自动恢复失败。{message}", error);
+            }
+        }
+    }
+
+    public Task StopAsync() => ChangeCoresAsync(StopCoresAsync, CancellationToken.None);
+
+    private Task ChangeCoresAsync(Func<Task> changeCores, CancellationToken cancellationToken) => ChangeCoresAsync(async () =>
+    {
+        await changeCores().ConfigureAwait(false);
+        return true;
+    }, cancellationToken);
+
+    private async Task<T> ChangeCoresAsync<T>(Func<Task<T>> changeCores, CancellationToken cancellationToken)
+    {
+        await _coreChanges.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return await changeCores().ConfigureAwait(false);
+        }
+        finally
+        {
+            _coreChanges.Release();
+        }
+    }
+
+    private async Task StopCoresAsync()
     {
         var running = _running;
         _running = [];
@@ -334,7 +430,7 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
             {
                 launch.StartTrafficListeners(traffic);
             }
-            launch.Process = process;
+            launch.AttachProcess(process);
         }
         catch (Exception error)
         {
@@ -445,14 +541,21 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
 
     public void Dispose()
     {
-        _job.Dispose();
-        var running = _running;
-        _running = [];
-        foreach (var core in running.Values)
+        _coreChanges.Wait();
+        try
         {
-            core.StopTrafficListenersAsync().GetAwaiter().GetResult();
-            core.Process?.Dispose();
-            core.DeleteFiles();
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            _job.Dispose();
+            StopCoresAsync().GetAwaiter().GetResult();
+            GC.SuppressFinalize(this);
+        }
+        finally
+        {
+            _coreChanges.Release();
         }
     }
 
@@ -461,7 +564,11 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
         IReadOnlyList<PanelPortBinding> engineBindings, CoreInfo coreInfo, string executable,
         PanelMihomoSelections? mihomoSelections)
     {
+        private const int MaxRecoveryAttempts = 3;
         private readonly List<PanelSocksListener> _trafficListeners = [];
+        private long _startedAt;
+        private long _retryAfter;
+        private int _recoveryAttempts;
         public DirectoryInfo Directory { get; } = directory;
         public PanelPortWorkspace Workspace { get; set; } = workspace;
         public IReadOnlyList<PanelPortBinding> Bindings { get; } = bindings;
@@ -472,9 +579,48 @@ internal sealed class PanelPortRuntime(PanelTrafficLedger? traffic = null) : IDi
         public PanelMihomoSelections? MihomoSelections { get; } = mihomoSelections;
         public string ConfigPath { get; } = Path.Combine(directory.FullName,
             configuration.Core == ECoreType.mihomo ? "config.yaml" : "config.json");
-        public ProcessService? Process { get; set; }
-        public bool IsRunning => Process is { HasExited: false };
+        public ProcessService? Process { get; private set; }
+        public bool IsRunning
+        {
+            get
+            {
+                try
+                {
+                    return Process is { HasExited: false };
+                }
+                catch (InvalidOperationException)
+                {
+                    // Status readers can observe a process just as it is disposed.
+                    return false;
+                }
+            }
+        }
+        public bool RecoveryExhausted => _recoveryAttempts >= MaxRecoveryAttempts;
         public IEnumerable<int> MeteredPorts => _trafficListeners.Select(listener => listener.Port);
+
+        public bool NeedsRecovery(long now) => Process is not null ? !IsRunning : CanRestart(now);
+        public bool CanRestart(long now) => !RecoveryExhausted && now >= _retryAfter;
+
+        public void AttachProcess(ProcessService process)
+        {
+            _startedAt = Environment.TickCount64;
+            Process = process;
+        }
+
+        public void RecordUnexpectedExit(long now)
+        {
+            if (now - _startedAt >= 60_000)
+            {
+                _recoveryAttempts = 0;
+                _retryAfter = 0;
+            }
+        }
+
+        public void RecordRecoveryAttempt(long now)
+        {
+            _retryAfter = now + (2_000L << _recoveryAttempts);
+            _recoveryAttempts++;
+        }
 
         public void StartTrafficListeners(PanelTrafficLedger ledger)
         {
