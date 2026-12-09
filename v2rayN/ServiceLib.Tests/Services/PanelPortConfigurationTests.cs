@@ -67,6 +67,26 @@ public class PanelPortConfigurationTests
     }
 
     [Test]
+    public async Task RefreshMovesOnlyXrayOnlyRealityNodesWithoutChangingTheirPorts()
+    {
+        var snapshot = Snapshot();
+        snapshot.Targets.Add(new PanelTarget
+        {
+            Id = "reality", Name = "Reality", Kind = "node", Protocol = "vless", Tls = "REALITY",
+            Native = new() { ["xray"] = new JsonObject { ["protocol"] = "vless" } },
+        });
+        var mihomo = new PanelPortBinding(42000, "reality", ECoreType.mihomo);
+        var singBox = new PanelPortBinding(42001, "reality", ECoreType.sing_box);
+        var pool = new PanelPortBinding(42002, "pool", ECoreType.mihomo);
+        var regular = new PanelPortBinding(42003, "node", ECoreType.sing_box);
+        var missing = new PanelPortBinding(42004, "missing", ECoreType.mihomo);
+
+        var refreshed = PanelPortConfiguration.MoveXrayOnlyRealityBindings(snapshot, [mihomo, singBox, pool, regular, missing]);
+        await refreshed.SequenceEqual([mihomo with { Core = ECoreType.Xray }, singBox with { Core = ECoreType.Xray },
+            pool, regular, missing]).Should().BeTrue();
+    }
+
+    [Test]
     public async Task TokenRotationReusesSettingsOnlyForTheSameSubjectAndEndpoint()
     {
         var previous = PanelSubscription.FromLink("https://example.test/sub?token=previous");

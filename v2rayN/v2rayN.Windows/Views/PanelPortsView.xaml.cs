@@ -147,16 +147,14 @@ public partial class PanelPortsView : UserControl, IDisposable
             }
             else
             {
-                nextWorkspace = current with { Link = link, Snapshot = snapshot };
+                var bindings = PanelPortConfiguration.MoveXrayOnlyRealityBindings(snapshot, current.Bindings);
                 if (!source.Matches(previousSource!))
                 {
                     var targetsById = snapshot.Targets.ToDictionary(target => target.Id, StringComparer.Ordinal);
-                    nextWorkspace = nextWorkspace with
-                    {
-                        Bindings = current.Bindings.Where(binding => targetsById.TryGetValue(binding.TargetId, out var target)
-                            && target.Supports(binding.Core)).ToList(),
-                    };
+                    bindings.RemoveAll(binding => !targetsById.TryGetValue(binding.TargetId, out var target)
+                        || !target.Supports(binding.Core));
                 }
+                nextWorkspace = current with { Link = link, Snapshot = snapshot, Bindings = bindings };
             }
 
             if (replaced)
@@ -299,6 +297,11 @@ public partial class PanelPortsView : UserControl, IDisposable
                 bindings.Add(binding);
                 PanelPortConfiguration.ValidatePorts(bindings);
                 PanelLocalPorts.EnsureSeparateFromMain([binding]);
+            }
+            if (editor.Saved is { } previous && _runtime is { } runtime)
+            {
+                // A failed core can still own a pending restart for this binding.
+                await Task.Run(() => runtime.StopBindingAsync(previous, _lifetime.Token));
             }
             await SaveWorkspaceAsync(workspace with { Bindings = bindings });
         }

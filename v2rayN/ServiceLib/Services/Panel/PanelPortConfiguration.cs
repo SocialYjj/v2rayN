@@ -33,6 +33,15 @@ public static class PanelPortConfiguration
         return null;
     }
 
+    public static List<PanelPortBinding> MoveXrayOnlyRealityBindings(PanelSnapshot snapshot, IEnumerable<PanelPortBinding> bindings)
+    {
+        var xrayOnlyNodes = snapshot.Targets.Where(target => target is { Kind: "node", Protocol: "vless", Tls: "REALITY", Mihomo: null }
+                && target.Native.Count == 1 && target.Supports(ECoreType.Xray))
+            .Select(target => target.Id).ToHashSet(StringComparer.Ordinal);
+        return bindings.Select(binding => binding.Core is ECoreType.mihomo or ECoreType.sing_box && xrayOnlyNodes.Contains(binding.TargetId)
+            ? binding with { Core = ECoreType.Xray } : binding).ToList();
+    }
+
     public static void ValidatePorts(IEnumerable<PanelPortBinding> bindings)
     {
         var occupiedPorts = new HashSet<int>();
