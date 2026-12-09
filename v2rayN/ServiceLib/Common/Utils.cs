@@ -384,7 +384,7 @@ public class Utils
     /// </summary>
     /// <param name="url">Input URL or string</param>
     /// <returns>(domain, scheme, port, path)</returns>
-    public static (string domain, string scheme, int port, string path) ParseUrl(string url)
+    public static (string domain, string scheme, int port, string path) ParseUrl(string? url)
     {
         if (string.IsNullOrWhiteSpace(url))
         {
@@ -467,8 +467,11 @@ public class Utils
         else // Handle IPv4 or domain names
         {
             var lastColonIndex = authority.LastIndexOf(':');
-            // Ensure there are digits after the colon and that this colon is not part of an IPv6 address.
-            if (lastColonIndex > 0 && lastColonIndex < authority.Length - 1 && authority.Substring(lastColonIndex + 1).All(char.IsDigit))
+            // Ensure there are digits after the colon and that this colon is not part of an IPv6 address:
+            // an IPv6 address without brackets has more than one colon and cannot carry a port.
+            if (lastColonIndex > 0 && lastColonIndex < authority.Length - 1
+                && authority.IndexOf(':') == lastColonIndex
+                && authority.Substring(lastColonIndex + 1).All(char.IsDigit))
             {
                 var portStr = authority.Substring(lastColonIndex + 1);
                 if (int.TryParse(portStr, out var portNum))
