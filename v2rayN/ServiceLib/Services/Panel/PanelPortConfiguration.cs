@@ -9,7 +9,8 @@ public sealed record PanelPortSyncResult(
     List<PanelPortBinding> Bindings,
     int AddedCount,
     int UpdatedCount,
-    int SkippedConflictCount);
+    int SkippedConflictCount,
+    int RemovedCount = 0);
 
 public static class PanelPortConfiguration
 {
@@ -72,6 +73,26 @@ public static class PanelPortConfiguration
             .ToDictionary(target => target.Id, target => target.SuggestedPort!.Value, StringComparer.Ordinal)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
         var targetsById = snapshot.Targets.ToDictionary(target => target.Id, StringComparer.Ordinal);
+        var incomingSuggestedPorts = snapshot.Targets
+            .Where(target => target.SuggestedPort is >= 1 and <= 65535 && Cores.Any(target.Supports))
+            .Select(target => target.SuggestedPort!.Value)
+            .ToHashSet();
+
+        var removedCount = 0;
+        for (var i = bindings.Count - 1; i >= 0; i--)
+        {
+            var binding = bindings[i];
+            var targetExists = targetsById.TryGetValue(binding.TargetId, out var target);
+            var incomingHasPort = targetExists && target!.SuggestedPort is >= 1 and <= 65535;
+            var wasUnmodifiedPanelPort = previousSuggested.TryGetValue(binding.TargetId, out var oldPort)
+                && binding.Port == oldPort;
+            if ((wasUnmodifiedPanelPort && !incomingHasPort)
+                || (!targetExists && incomingSuggestedPorts.Contains(binding.Port)))
+            {
+                bindings.RemoveAt(i);
+                removedCount++;
+            }
+        }
 
         var candidateMoves = new Dictionary<int, (int NewPort, ECoreType Core)>();
         var portsByTarget = bindings.ToLookup(binding => binding.TargetId, binding => binding.Port, StringComparer.Ordinal);
@@ -159,7 +180,7 @@ public static class PanelPortConfiguration
             addedCount++;
         }
 
-        return new PanelPortSyncResult(bindings, addedCount, updatedCount, skippedConflicts);
+        return new PanelPortSyncResult(bindings, addedCount, updatedCount, skippedConflicts, removedCount);
     }
 
     public static string CoreLabel(ECoreType core) => core switch

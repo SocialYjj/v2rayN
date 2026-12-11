@@ -3,7 +3,8 @@
 	<PropertyGroup>
 		<OutputType>WinExe</OutputType>
 		<AssemblyName>v2rayN</AssemblyName>
-		<Version>$(Version)-panel.6</Version>
+		<PanelVersion Condition="'$(PanelVersion)' == ''">$(Version)-panel.8</PanelVersion>
+		<Version>$(PanelVersion)</Version>
 		<TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
 		<GenerateSatelliteAssembliesForCore>true</GenerateSatelliteAssembliesForCore>
 		<UseWPF>true</UseWPF>

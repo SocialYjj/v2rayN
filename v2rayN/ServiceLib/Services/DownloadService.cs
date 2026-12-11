@@ -270,7 +270,12 @@ public class DownloadService : IDisposable
     public async Task<string?> GetFinalUrlAsync(string url, CancellationToken cancellationToken = default)
     {
         using var client = new HttpClient(GetHandler(), false);
-        using var response = await client.GetAsync(url, cancellationToken);
+        client.Timeout = Timeout.InfiniteTimeSpan;
+        client.DefaultRequestHeaders.UserAgent.TryParseAdd(Utils.GetVersion(false));
+        using var timeoutCts = new CancellationTokenSource();
+        timeoutCts.CancelAfter(Global.ProxyFetch);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, linkedCts.Token);
 
         var originalUri = new Uri(url);
         var finalUri = response.RequestMessage?.RequestUri;
@@ -347,6 +352,7 @@ public class DownloadService : IDisposable
         {
             using var client = new HttpClient(GetHandler(), false);
             client.Timeout = Timeout.InfiniteTimeSpan;
+            client.DefaultRequestHeaders.UserAgent.TryParseAdd(Utils.GetVersion(false));
 
             var uri = new Uri(url);
             if (uri.UserInfo.IsNotEmpty())

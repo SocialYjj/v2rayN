@@ -14,6 +14,10 @@ on:
         required: false
         type: boolean
         default: false
+      panelVersion:
+        required: false
+        type: string
+        default: ''
 
 jobs:
   build:
@@ -115,7 +119,14 @@ jobs:
       shell: bash
       if: inputs.project == './v2rayN.Windows/v2rayN.Windows.csproj'
       working-directory: ./v2rayN
-      run: dotnet publish $Project -c Release -r $RID -p:SelfContained=true $ExtOpt -o ${{ env.OUTPUT }}
+      env:
+        PANEL_VERSION: ${{ inputs.panelVersion }}
+      run: |
+        version_args=()
+        if [ -n "$PANEL_VERSION" ]; then
+          version_args+=("-p:PanelVersion=${PANEL_VERSION#v}")
+        fi
+        dotnet publish $Project -c Release -r $RID -p:SelfContained=true $ExtOpt "${version_args[@]}" -o ${{ env.OUTPUT }}
 
     - name: Build v2rayN Avalonia
       shell: bash

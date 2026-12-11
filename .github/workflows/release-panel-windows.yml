@@ -35,6 +35,7 @@ jobs:
     with:
       target: windows
       project: ./v2rayN.Windows/v2rayN.Windows.csproj
+      panelVersion: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
   package:
     name: Package Windows ${{ matrix.arch }}

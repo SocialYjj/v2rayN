@@ -51,7 +51,10 @@ public partial class UpdateService(DownloadService downloadService, Config confi
         }
         else
         {
-            await UpdateFunc(false, result.Msg);
+            if (!result.Msg.IsNullOrEmpty())
+            {
+                await UpdateFunc(false, result.Msg);
+            }
         }
     }
 
@@ -121,7 +124,10 @@ public partial class UpdateService(DownloadService downloadService, Config confi
         }
 
         var checkPreRelease = CoreInfoManager.Instance.GetCheckPreRelease(type, preRelease);
-        return await CheckUpdateAsync(type, checkPreRelease, cancellationToken);
+        var result = await CheckUpdateAsync(type, checkPreRelease, cancellationToken);
+        return !result.Success && result.Msg.IsNullOrEmpty()
+            ? new UpdateResult(false, ResUI.OperationFailed)
+            : result;
     }
 
     public async Task<List<string>> CheckHasUpdateOnlyAll(CancellationToken cancellationToken = default)

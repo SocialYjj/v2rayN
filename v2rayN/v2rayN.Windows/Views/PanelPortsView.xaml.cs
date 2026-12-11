@@ -161,6 +161,7 @@ public partial class PanelPortsView : UserControl, IDisposable
                 nextWorkspace = current with { Link = link, Snapshot = snapshot, Bindings = syncResult.Bindings };
             }
 
+            var hadActiveBindings = _runtime is { ActiveBindings.Count: > 0 };
             await StopObsoleteBindingsAsync(nextWorkspace.Bindings);
             if (replaced)
             {
@@ -174,41 +175,95 @@ public partial class PanelPortsView : UserControl, IDisposable
             subscriptionLink.Clear();
             await RefreshTargetsAsync();
             var previousSaved = replaced ? " 订阅身份不同或无法确认，原工作区已在配置目录加密备份。" : "";
-            var syncSummary = DescribePortSync(syncResult, initial: current is null || replaced);
-            return SubscriptionStatus() + syncSummary + previousSaved + " 点击「启动 / 应用全部」可应用新快照。";
+            var divergentPanelPorts = current is null || replaced
+                ? 0
+                : CountDivergentSuggestedPorts(snapshot, nextWorkspace.Bindings);
+            var syncSummary = DescribePortSync(syncResult, initial: current is null || replaced, divergentPanelPorts);
+            var applySummary = await ReapplyActiveBindingsIfNeededAsync(nextWorkspace, hadActiveBindings, " 点击「启动 / 应用全部」可应用新快照。");
+            return SubscriptionStatus() + syncSummary + previousSaved + applySummary;
         });
     }
 
     private async void SyncPanelPorts(object sender, RoutedEventArgs e)
     {
-        if (_workspace is not { } workspace)
+        var current = _workspace;
+        var link = string.IsNullOrWhiteSpace(subscriptionLink.Password)
+            ? current?.Link
+            : subscriptionLink.Password.Trim();
+        if (link is null)
         {
             statusText.Text = "请先同步聚合面板订阅。";
             return;
         }
-        if (!PanelPortConfiguration.HasSuggestedPorts(workspace.Snapshot))
-        {
-            statusText.Text = "当前面板订阅未设置端口映射，本地绑定保持不变。";
-            return;
-        }
 
-        await RunOperationAsync("正在同步面板端口映射…", async () =>
+        await RunOperationAsync("正在从面板拉取最新端口映射…", async () =>
         {
+            var source = PanelSubscription.FromLink(link);
+            var snapshot = await source.DownloadAsync(_lifetime.Token);
+            if (!PanelPortConfiguration.HasSuggestedPorts(snapshot))
+            {
+                return "当前面板订阅未设置端口映射，本地绑定保持不变。";
+            }
+
+            var previousSource = current is not null ? PanelSubscription.FromLink(current.Link) : null;
+            var replaced = current is not null && !source.SharesWorkspace(previousSource!, current.Snapshot, snapshot);
             var syncResult = PanelPortConfiguration.ApplySuggestedBindings(
-                workspace.Snapshot, workspace.Bindings, PanelLocalPorts.ReservedMainPorts());
+                snapshot, replaced ? null : current?.Bindings, PanelLocalPorts.ReservedMainPorts());
             if (syncResult.Bindings.Count == 0 && syncResult.SkippedConflictCount > 0)
             {
                 return "面板端口均与 v2rayN 主节点端口冲突，未修改本地绑定。";
             }
-            var nextWorkspace = workspace with { Bindings = syncResult.Bindings };
+
+            var hadActiveBindings = _runtime is { ActiveBindings.Count: > 0 };
+            var nextWorkspace = current is null || replaced
+                ? new PanelPortWorkspace
+                {
+                    Link = link,
+                    Snapshot = snapshot,
+                    Bindings = syncResult.Bindings,
+                    StartPortsWithApp = current?.StartPortsWithApp ?? false,
+                }
+                : current with { Link = link, Snapshot = snapshot, Bindings = syncResult.Bindings };
+
             await StopObsoleteBindingsAsync(nextWorkspace.Bindings);
-            await SaveWorkspaceAsync(nextWorkspace);
+            if (replaced)
+            {
+                await nextWorkspace.SaveReplacementAsync();
+                _workspace = nextWorkspace;
+            }
+            else
+            {
+                await SaveWorkspaceAsync(nextWorkspace);
+            }
+            subscriptionLink.Clear();
             await RefreshTargetsAsync();
             var conflicts = syncResult.SkippedConflictCount > 0
                 ? $" 跳过 {syncResult.SkippedConflictCount} 个冲突端口。"
                 : "";
-            return $"已按面板同步 {syncResult.Bindings.Count} 个端口映射。{conflicts} 点击「启动 / 应用全部」可应用变更。";
+            var previousSaved = replaced ? " 订阅身份不同或无法确认，原工作区已在配置目录加密备份。" : "";
+            var applySummary = await ReapplyActiveBindingsIfNeededAsync(nextWorkspace, hadActiveBindings, " 点击「启动 / 应用全部」可应用变更。");
+            return $"已从面板同步 {syncResult.Bindings.Count} 个端口映射。{conflicts}{previousSaved}{applySummary}";
         });
+    }
+
+    private async Task<string> ReapplyActiveBindingsIfNeededAsync(
+        PanelPortWorkspace workspace, bool hadActiveBindings, string idleHint)
+    {
+        if (!hadActiveBindings)
+        {
+            return idleHint;
+        }
+        if (workspace.Bindings.Count == 0)
+        {
+            return " 原有监听已停止。";
+        }
+        var runtime = GetOrCreateRuntime();
+        var failures = await Task.Run(() => runtime.ApplyConfiguredBindingsAsync(workspace, _lifetime.Token));
+        var active = runtime.ActiveBindings;
+        var portStatus = active.Count == 0
+            ? " 没有正在监听的独立端口。"
+            : $" 已自动重新应用 {active.Count} 个监听端口。";
+        return portStatus + DescribeBindingFailures(failures);
     }
 
     private async Task StopObsoleteBindingsAsync(IReadOnlyList<PanelPortBinding> desiredBindings)
@@ -225,7 +280,16 @@ public partial class PanelPortsView : UserControl, IDisposable
         }
     }
 
-    private static string DescribePortSync(PanelPortSyncResult result, bool initial)
+    private static int CountDivergentSuggestedPorts(PanelSnapshot snapshot, IReadOnlyList<PanelPortBinding> bindings)
+    {
+        var boundPortsByTarget = bindings.ToLookup(binding => binding.TargetId, binding => binding.Port, StringComparer.Ordinal);
+        return snapshot.Targets.Count(target =>
+            target.SuggestedPort is >= 1 and <= 65535 and var port
+            && PanelPortConfiguration.Cores.Any(target.Supports)
+            && !boundPortsByTarget[target.Id].Contains(port));
+    }
+
+    private static string DescribePortSync(PanelPortSyncResult result, bool initial, int divergentPanelPorts = 0)
     {
         var parts = new List<string>();
         if (initial)
@@ -245,10 +309,18 @@ public partial class PanelPortsView : UserControl, IDisposable
             {
                 parts.Add($"更新 {result.UpdatedCount} 个面板端口");
             }
+            if (result.RemovedCount > 0)
+            {
+                parts.Add($"移除 {result.RemovedCount} 个面板端口");
+            }
         }
         if (result.SkippedConflictCount > 0)
         {
             parts.Add($"跳过 {result.SkippedConflictCount} 个冲突端口");
+        }
+        if (!initial && divergentPanelPorts > 0)
+        {
+            parts.Add($"有 {divergentPanelPorts} 个目标与面板端口不一致（点击「同步面板端口」可按面板覆盖）");
         }
         return parts.Count == 0 ? "" : " " + string.Join("，", parts) + "。";
     }
@@ -330,9 +402,9 @@ public partial class PanelPortsView : UserControl, IDisposable
         await RunOperationAsync("正在启动本地端口…", async () =>
         {
             var binding = editor.ReadBinding();
-            await PersistBindingAsync(workspace, editor, binding);
+            var nextWorkspace = await PersistBindingAsync(workspace, editor, binding);
             var runtime = GetOrCreateRuntime();
-            await Task.Run(() => runtime.StartBindingAsync(workspace, binding, _lifetime.Token));
+            await Task.Run(() => runtime.StartBindingAsync(nextWorkspace, binding, _lifetime.Token));
             return $"端口 {binding.Port} 已监听。";
         });
     }
@@ -352,25 +424,83 @@ public partial class PanelPortsView : UserControl, IDisposable
         });
     }
 
-    private async Task PersistBindingAsync(PanelPortWorkspace workspace, PortEditor editor, PanelPortBinding? binding)
+    private async Task<PanelPortWorkspace> PersistBindingAsync(PanelPortWorkspace workspace, PortEditor editor, PanelPortBinding? binding)
     {
         if (binding != editor.Saved)
         {
             var bindings = workspace.Bindings.Where(current => current != editor.Saved).ToList();
+            PanelPortBinding? replacedConflict = null;
             if (binding is not null)
             {
+                PanelLocalPorts.EnsureSeparateFromMain([binding]);
+                var conflict = bindings.FirstOrDefault(current => current.Port == binding.Port);
+                if (conflict is not null)
+                {
+                    var isKnownTarget = workspace.Snapshot.Targets.Any(target => target.Id == conflict.TargetId);
+                    if (!isKnownTarget)
+                    {
+                        bindings.Remove(conflict);
+                        replacedConflict = conflict;
+                    }
+                    else
+                    {
+                        var owner = DescribeConflictOwner(workspace, conflict, binding.TargetId);
+                        var confirmed = UI.ShowYesNo(
+                            $"端口 {binding.Port} 当前已被{owner}占用。\n\n是否改为绑定到「{editor.Row.Name}」？") == MessageBoxResult.Yes;
+                        if (!confirmed)
+                        {
+                            throw new InvalidDataException($"端口 {binding.Port} 已被{owner}占用。");
+                        }
+                        bindings.Remove(conflict);
+                        replacedConflict = conflict;
+                    }
+                }
                 bindings.Add(binding);
                 PanelPortConfiguration.ValidatePorts(bindings);
-                PanelLocalPorts.EnsureSeparateFromMain([binding]);
+            }
+            if (replacedConflict is not null && _runtime is { } conflictRuntime)
+            {
+                await Task.Run(() => conflictRuntime.StopBindingAsync(replacedConflict, _lifetime.Token));
             }
             if (editor.Saved is { } previous && _runtime is { } runtime)
             {
                 // A failed core can still own a pending restart for this binding.
                 await Task.Run(() => runtime.StopBindingAsync(previous, _lifetime.Token));
             }
-            await SaveWorkspaceAsync(workspace with { Bindings = bindings });
+            var nextWorkspace = workspace with { Bindings = bindings };
+            await SaveWorkspaceAsync(nextWorkspace);
+            if (replacedConflict is not null)
+            {
+                await RefreshTargetsAsync();
+            }
+            else
+            {
+                editor.Accept(binding);
+            }
+            return nextWorkspace;
         }
         editor.Accept(binding);
+        return workspace;
+    }
+
+    private static string DescribeConflictOwner(PanelPortWorkspace workspace, PanelPortBinding conflict, string currentTargetId)
+    {
+        if (conflict.TargetId == currentTargetId)
+        {
+            return "当前目标的另一条绑定";
+        }
+        var target = workspace.Snapshot.Targets.FirstOrDefault(item => item.Id == conflict.TargetId);
+        if (target is null)
+        {
+            return "已下线的目标";
+        }
+        var category = target.Source == "vpngate" ? "VPN Gate" : target.Kind switch
+        {
+            "pool" => "节点池",
+            "chain" => "链式代理",
+            _ => "节点",
+        };
+        return $"「{target.Name}（{category}）」";
     }
 
     private async void SetPrimary(object sender, RoutedEventArgs e) => await SetSelectedPrimaryAsync();

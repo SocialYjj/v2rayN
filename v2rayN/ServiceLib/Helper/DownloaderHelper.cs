@@ -27,6 +27,7 @@ public class DownloaderHelper : IDisposable
         var requestConfiguration = new RequestConfiguration
         {
             Headers = headers,
+            UserAgent = Utils.GetVersion(false),
         };
         var downloadOpt = new DownloadConfiguration
         {
@@ -134,7 +135,10 @@ public class DownloaderHelper : IDisposable
             ParallelCount = 4,
             MinimumChunkSize = 2 * 1024 * 1024, // 2 MB
             MinimumSizeOfChunking = 4 * 1024 * 1024, // 4 MB
-
+            RequestConfiguration = new RequestConfiguration
+            {
+                UserAgent = Utils.GetVersion(false),
+            },
             CustomHttpMessageHandlerFactory = GetHandler,
         };
 
@@ -200,6 +204,10 @@ public class DownloaderHelper : IDisposable
                 var request = requests[index];
                 var downloadOpt = new DownloadConfiguration
                 {
+                    RequestConfiguration = new RequestConfiguration
+                    {
+                        UserAgent = Utils.GetVersion(false),
+                    },
                     CustomHttpMessageHandlerFactory = GetHandler,
                 };
                 await using var downloader = new DownloadService(downloadOpt);

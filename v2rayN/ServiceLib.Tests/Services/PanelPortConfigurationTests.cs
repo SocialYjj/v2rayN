@@ -183,6 +183,57 @@ public class PanelPortConfigurationTests
     }
 
     [Test]
+    public async Task SyncSuggestedBindingsRemovesUnboundPanelPortsAndOfflinePortOwners()
+    {
+        var previous = Snapshot();
+        previous.Targets[0] = new()
+        {
+            Id = "node", Name = "Origin", Kind = "node", Mihomo = "Origin", SuggestedPort = 42001,
+            Native = new()
+            {
+                ["xray"] = new JsonObject { ["protocol"] = "socks" },
+                ["sing-box"] = new JsonObject { ["type"] = "socks" },
+            },
+        };
+        previous.Targets[1] = new() { Id = "pool", Name = "🔀 日本落地池", Kind = "chain", Mihomo = "🔀 日本落地池" };
+        previous.Targets.Add(new() { Id = "manual", Name = "Manual", Kind = "node", Mihomo = "Manual" });
+        previous.Targets.Add(new() { Id = "gone", Name = "Gone", Kind = "node", Mihomo = "Gone" });
+
+        var incoming = Snapshot();
+        incoming.Targets[0] = new()
+        {
+            Id = "node", Name = "Origin", Kind = "node", Mihomo = "Origin", SuggestedPort = null,
+            Native = new()
+            {
+                ["xray"] = new JsonObject { ["protocol"] = "socks" },
+                ["sing-box"] = new JsonObject { ["type"] = "socks" },
+            },
+        };
+        incoming.Targets[1] = new() { Id = "pool", Name = "🔀 日本落地池", Kind = "chain", Mihomo = "🔀 日本落地池", SuggestedPort = 42001 };
+        incoming.Targets.Add(new() { Id = "manual", Name = "Manual", Kind = "node", Mihomo = "Manual" });
+        incoming.Targets.Add(new() { Id = "replacement", Name = "Replacement", Kind = "node", Mihomo = "Replacement", SuggestedPort = 42002 });
+
+        var currentBindings = new List<PanelPortBinding>
+        {
+            new(42001, "node", ECoreType.Xray),
+            new(42002, "gone", ECoreType.mihomo),
+            new(42099, "manual", ECoreType.mihomo),
+        };
+        var result = PanelPortConfiguration.SyncSuggestedBindings(incoming, previous, currentBindings);
+
+        await result.RemovedCount.Should().BeEqualTo(2);
+        await result.AddedCount.Should().BeEqualTo(2);
+        await result.UpdatedCount.Should().BeEqualTo(0);
+        await result.SkippedConflictCount.Should().BeEqualTo(0);
+        await result.Bindings.SequenceEqual(
+        [
+            new PanelPortBinding(42099, "manual", ECoreType.mihomo),
+            new PanelPortBinding(42001, "pool", ECoreType.mihomo),
+            new PanelPortBinding(42002, "replacement", ECoreType.mihomo),
+        ]).Should().BeTrue();
+    }
+
+    [Test]
     public async Task ApplySuggestedBindingsReplacesBindingsWhilePreservingSupportedCores()
     {
         var snapshot = Snapshot();

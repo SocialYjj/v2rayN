@@ -116,7 +116,7 @@
                 DockPanel.Dock="Right"
                 IsEnabled="False"
                 Style="{StaticResource DefButton}"
-                ToolTip="使用面板设置的端口映射覆盖当前本地端口绑定。" />
+                ToolTip="从面板拉取最新订阅，并使用面板设置的端口映射覆盖当前本地端口绑定。" />
             <Button
                 Margin="8,0,0,0"
                 Click="SyncSubscription"
