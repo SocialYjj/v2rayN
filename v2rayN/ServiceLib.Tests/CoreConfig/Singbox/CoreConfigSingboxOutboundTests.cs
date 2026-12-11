@@ -277,4 +277,90 @@ public class CoreConfigSingboxOutboundTests : CoreConfigSingboxServiceTestsBase
         await speedtestCfg.route.default_domain_resolver.Should().NotBeNull();
         await speedtestCfg.route.default_domain_resolver!.strategy.Should().BeEqualTo("prefer_ipv6");
     }
+
+    [Test]
+    public async Task GenerateClientConfigContent_NaiveWithGlobalFragment_ShouldOmitUnsupportedTlsFields()
+    {
+        var config = CoreConfigTestFactory.CreateConfig(ECoreType.sing_box);
+        config.CoreBasicItem.EnableFragment = true;
+        CoreConfigTestFactory.BindAppManagerConfig(config);
+
+        var node = new ProfileItem
+        {
+            IndexId = "naive-1",
+            ConfigType = EConfigType.Naive,
+            CoreType = ECoreType.sing_box,
+            Remarks = "naive-test",
+            Address = "naive.example.com",
+            Port = 8443,
+            Username = "alice",
+            Password = "secret",
+            StreamSecurity = Global.StreamSecurity,
+            Sni = "naive.example.com",
+            AllowInsecure = "true",
+            Alpn = "h2,http/1.1",
+            Fingerprint = "chrome",
+            EchConfigList = "AQIDBA==",
+        };
+        var context = CoreConfigTestFactory.CreateContext(config, node, ECoreType.sing_box);
+
+        var normal = new CoreConfigSingboxService(context).GenerateClientConfigContent();
+        await normal.Success.Should().BeTrue().Because($"ret msg: {normal.Msg}");
+        var cfg = JsonUtils.Deserialize<SingboxConfig>(normal.Data!.ToString())!;
+        var proxy = cfg.outbounds.First(o => o.tag == Global.ProxyTag);
+
+        await proxy.type.Should().BeEqualTo("naive");
+        await proxy.tls.Should().NotBeNull();
+        await proxy.tls!.enabled.Should().BeTrue();
+        await proxy.tls.server_name.Should().BeEqualTo("naive.example.com");
+        await proxy.tls.fragment.Should().BeNull();
+        await proxy.tls.record_fragment.Should().BeNull();
+        await proxy.tls.insecure.Should().BeNull();
+        await proxy.tls.alpn.Should().BeNull();
+        await proxy.tls.utls.Should().BeNull();
+        await proxy.tls.ech.Should().NotBeNull();
+
+        var speedtest = new CoreConfigSingboxService(context).GenerateClientSpeedtestConfig(
+        [
+            new()
+            {
+                IndexId = node.IndexId,
+                Address = node.Address,
+                Port = node.Port,
+                ConfigType = node.ConfigType,
+                Profile = node,
+                CoreType = ECoreType.sing_box,
+            }
+        ]);
+        await speedtest.Success.Should().BeTrue().Because($"ret msg: {speedtest.Msg}");
+        var speedtestCfg = JsonUtils.Deserialize<SingboxConfig>(speedtest.Data!.ToString())!;
+        var speedtestProxy = speedtestCfg.outbounds.First(o => o.type == "naive");
+        await speedtestProxy.tls!.fragment.Should().BeNull();
+        await speedtestProxy.tls.record_fragment.Should().BeNull();
+        await speedtestProxy.tls.insecure.Should().BeNull();
+        await speedtestProxy.tls.alpn.Should().BeNull();
+        await speedtestProxy.tls.utls.Should().BeNull();
+    }
+
+    [Test]
+    public async Task GenerateClientConfigContent_NonNaiveWithGlobalFragment_ShouldKeepTlsFragment()
+    {
+        var config = CoreConfigTestFactory.CreateConfig(ECoreType.sing_box);
+        config.CoreBasicItem.EnableFragment = true;
+        CoreConfigTestFactory.BindAppManagerConfig(config);
+
+        var node = CoreConfigTestFactory.CreateVmessNode(ECoreType.sing_box);
+        node.StreamSecurity = Global.StreamSecurity;
+        node.Sni = "vmess.example.com";
+        var context = CoreConfigTestFactory.CreateContext(config, node, ECoreType.sing_box);
+
+        var result = new CoreConfigSingboxService(context).GenerateClientConfigContent();
+        await result.Success.Should().BeTrue().Because($"ret msg: {result.Msg}");
+        var cfg = JsonUtils.Deserialize<SingboxConfig>(result.Data!.ToString())!;
+        var proxy = cfg.outbounds.First(o => o.tag == Global.ProxyTag);
+
+        await proxy.tls.Should().NotBeNull();
+        await proxy.tls!.fragment.Should().BeTrue();
+        await proxy.tls.record_fragment.Should().BeTrue();
+    }
 }

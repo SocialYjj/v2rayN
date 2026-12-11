@@ -455,19 +455,20 @@ public partial class CoreConfigSingboxService
                 };
                 serverName = Utils.String2List(host)?.First();
             }
+            var isNaive = _node.ConfigType == EConfigType.Naive;
             var tls = new Tls4Sbox()
             {
                 enabled = true,
                 server_name = serverName,
-                insecure = _node.GetAllowInsecure(),
-                alpn = _node.GetAlpn(),
+                insecure = isNaive ? null : _node.GetAllowInsecure(),
+                alpn = isNaive ? null : _node.GetAlpn(),
             };
-            if (_config.CoreBasicItem.EnableFragment == true)
+            if (_config.CoreBasicItem.EnableFragment == true && !isNaive)
             {
                 tls.fragment = true;
                 tls.record_fragment = true;
             }
-            if (_node.Fingerprint.IsNotEmpty())
+            if (!isNaive && _node.Fingerprint.IsNotEmpty())
             {
                 tls.utls = new Utls4Sbox()
                 {
@@ -481,10 +482,13 @@ public partial class CoreConfigSingboxService
                 if (certs.Count > 0)
                 {
                     tls.certificate = certs;
-                    tls.insecure = false;
+                    if (!isNaive)
+                    {
+                        tls.insecure = false;
+                    }
                 }
             }
-            else if (_node.StreamSecurity == Global.StreamSecurityReality)
+            else if (!isNaive && _node.StreamSecurity == Global.StreamSecurityReality)
             {
                 tls.reality = new Reality4Sbox()
                 {
