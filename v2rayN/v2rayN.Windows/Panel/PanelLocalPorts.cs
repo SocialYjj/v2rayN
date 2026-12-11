@@ -6,6 +6,8 @@ namespace v2rayN.Panel;
 
 internal static class PanelLocalPorts
 {
+    public static IReadOnlySet<int> ReservedMainPorts() => MainPorts();
+
     public static void EnsureSeparateFromMain(IEnumerable<PanelPortBinding> bindings)
     {
         var mainPorts = MainPorts();

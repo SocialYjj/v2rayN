@@ -101,6 +101,128 @@ public class PanelPortConfigurationTests
         await previous.SharesWorkspace(previous, current, Snapshot("user:other")).Should().BeFalse();
     }
 
+    [Test]
+    public async Task SyncSuggestedBindingsAddsNewPanelPortsWithoutOverwritingManualBindings()
+    {
+        var previous = Snapshot();
+        var incoming = Snapshot();
+        incoming.Targets[0] = new()
+        {
+            Id = "node", Name = "Origin", Kind = "node", Mihomo = "Origin", SuggestedPort = 42001,
+            Native = new()
+            {
+                ["xray"] = new JsonObject { ["protocol"] = "socks" },
+                ["sing-box"] = new JsonObject { ["type"] = "socks" },
+            },
+        };
+        incoming.Targets[1] = new() { Id = "pool", Name = "🔀 日本落地池", Kind = "chain", Mihomo = "🔀 日本落地池", SuggestedPort = 42002 };
+        incoming.Targets.Add(new()
+        {
+            Id = "conflict", Name = "Conflict", Kind = "node", Mihomo = "Conflict", SuggestedPort = 42099,
+        });
+        incoming.Targets.Add(new()
+        {
+            Id = "main-port", Name = "MainPort", Kind = "node", Mihomo = "MainPort", SuggestedPort = 10808,
+        });
+
+        var currentBindings = new List<PanelPortBinding> { new(42099, "node", ECoreType.sing_box) };
+        var result = PanelPortConfiguration.SyncSuggestedBindings(incoming, previous, currentBindings, new HashSet<int> { 10808 });
+
+        await result.AddedCount.Should().BeEqualTo(1);
+        await result.UpdatedCount.Should().BeEqualTo(0);
+        await result.SkippedConflictCount.Should().BeEqualTo(2);
+        await result.Bindings.SequenceEqual(
+        [
+            new PanelPortBinding(42099, "node", ECoreType.sing_box),
+            new PanelPortBinding(42002, "pool", ECoreType.mihomo),
+        ]).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task SyncSuggestedBindingsUpdatesUnmodifiedPanelPortsIncludingSwaps()
+    {
+        var previous = Snapshot();
+        previous.Targets[0] = new()
+        {
+            Id = "node", Name = "Origin", Kind = "node", Mihomo = "Origin", SuggestedPort = 42001,
+            Native = new()
+            {
+                ["xray"] = new JsonObject { ["protocol"] = "socks" },
+                ["sing-box"] = new JsonObject { ["type"] = "socks" },
+            },
+        };
+        previous.Targets[1] = new() { Id = "pool", Name = "🔀 日本落地池", Kind = "chain", Mihomo = "🔀 日本落地池", SuggestedPort = 42002 };
+
+        var incoming = Snapshot();
+        incoming.Targets[0] = new()
+        {
+            Id = "node", Name = "Origin", Kind = "node", Mihomo = "Origin", SuggestedPort = 42002,
+            Native = new()
+            {
+                ["xray"] = new JsonObject { ["protocol"] = "socks" },
+                ["sing-box"] = new JsonObject { ["type"] = "socks" },
+            },
+        };
+        incoming.Targets[1] = new() { Id = "pool", Name = "🔀 日本落地池", Kind = "chain", Mihomo = "🔀 日本落地池", SuggestedPort = 42001 };
+
+        var currentBindings = new List<PanelPortBinding>
+        {
+            new(42001, "node", ECoreType.sing_box),
+            new(42002, "pool", ECoreType.mihomo),
+        };
+        var result = PanelPortConfiguration.SyncSuggestedBindings(incoming, previous, currentBindings);
+
+        await result.AddedCount.Should().BeEqualTo(0);
+        await result.UpdatedCount.Should().BeEqualTo(2);
+        await result.SkippedConflictCount.Should().BeEqualTo(0);
+        await result.Bindings.SequenceEqual(
+        [
+            new PanelPortBinding(42002, "node", ECoreType.sing_box),
+            new PanelPortBinding(42001, "pool", ECoreType.mihomo),
+        ]).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task ApplySuggestedBindingsReplacesBindingsWhilePreservingSupportedCores()
+    {
+        var snapshot = Snapshot();
+        snapshot.Targets[0] = new()
+        {
+            Id = "node", Name = "Origin", Kind = "node", Mihomo = "Origin", SuggestedPort = 42001,
+            Native = new()
+            {
+                ["xray"] = new JsonObject { ["protocol"] = "socks" },
+                ["sing-box"] = new JsonObject { ["type"] = "socks" },
+            },
+        };
+        snapshot.Targets[1] = new() { Id = "pool", Name = "🔀 日本落地池", Kind = "chain", Mihomo = "🔀 日本落地池", SuggestedPort = 42002 };
+        snapshot.Targets.Add(new()
+        {
+            Id = "reality", Name = "Reality", Kind = "node", Protocol = "vless", Tls = "REALITY", SuggestedPort = 42003,
+            Native = new() { ["xray"] = new JsonObject { ["protocol"] = "vless" } },
+        });
+        snapshot.Targets.Add(new()
+        {
+            Id = "reserved", Name = "Reserved", Kind = "node", Mihomo = "Reserved", SuggestedPort = 10808,
+        });
+
+        var existing = new List<PanelPortBinding>
+        {
+            new(49999, "node", ECoreType.sing_box),
+            new(48888, "reality", ECoreType.mihomo),
+        };
+        var result = PanelPortConfiguration.ApplySuggestedBindings(snapshot, existing, new HashSet<int> { 10808 });
+
+        await PanelPortConfiguration.HasSuggestedPorts(snapshot).Should().BeTrue();
+        await result.SkippedConflictCount.Should().BeEqualTo(1);
+        await result.Bindings.SequenceEqual(
+        [
+            new PanelPortBinding(42001, "node", ECoreType.sing_box),
+            new PanelPortBinding(42002, "pool", ECoreType.mihomo),
+            new PanelPortBinding(42003, "reality", ECoreType.Xray),
+        ]).Should().BeTrue();
+    }
+
     private static PanelSnapshot Snapshot(string? subjectId = null) => new()
     {
         SchemaVersion = 1,

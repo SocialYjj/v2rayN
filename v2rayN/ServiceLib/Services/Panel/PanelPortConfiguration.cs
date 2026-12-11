@@ -5,10 +5,162 @@ namespace ServiceLib.Services.Panel;
 
 public sealed record PanelCoreConfiguration(ECoreType Core, IReadOnlyList<int> Ports, string Contents);
 
+public sealed record PanelPortSyncResult(
+    List<PanelPortBinding> Bindings,
+    int AddedCount,
+    int UpdatedCount,
+    int SkippedConflictCount);
+
 public static class PanelPortConfiguration
 {
     public static IReadOnlyList<ECoreType> Cores { get; } = Array.AsReadOnly(
         new[] { ECoreType.Xray, ECoreType.sing_box, ECoreType.mihomo });
+
+    public static bool HasSuggestedPorts(PanelSnapshot snapshot) => snapshot.Targets.Any(target =>
+        target.SuggestedPort is >= 1 and <= 65535 && Cores.Any(target.Supports));
+
+    public static PanelPortSyncResult ApplySuggestedBindings(
+        PanelSnapshot snapshot,
+        IEnumerable<PanelPortBinding>? currentBindings = null,
+        IReadOnlySet<int>? reservedPorts = null)
+    {
+        var preferredCores = new Dictionary<string, ECoreType>(StringComparer.Ordinal);
+        if (currentBindings is not null)
+        {
+            foreach (var binding in MoveXrayOnlyRealityBindings(snapshot, currentBindings))
+            {
+                preferredCores.TryAdd(binding.TargetId, binding.Core);
+            }
+        }
+
+        var usedPorts = new HashSet<int>();
+        var bindings = new List<PanelPortBinding>();
+        var skippedConflicts = 0;
+        foreach (var target in snapshot.Targets)
+        {
+            if (target.SuggestedPort is not (>= 1 and <= 65535))
+            {
+                continue;
+            }
+            var port = target.SuggestedPort.Value;
+            var core = preferredCores.TryGetValue(target.Id, out var savedCore) && target.Supports(savedCore)
+                ? savedCore
+                : Cores.FirstOrDefault(target.Supports);
+            if (core == default)
+            {
+                continue;
+            }
+            if (reservedPorts?.Contains(port) == true || !usedPorts.Add(port))
+            {
+                skippedConflicts++;
+                continue;
+            }
+            bindings.Add(new PanelPortBinding(port, target.Id, core));
+        }
+        return new PanelPortSyncResult(bindings, bindings.Count, 0, skippedConflicts);
+    }
+
+    public static PanelPortSyncResult SyncSuggestedBindings(
+        PanelSnapshot snapshot,
+        PanelSnapshot? previousSnapshot,
+        IEnumerable<PanelPortBinding> currentBindings,
+        IReadOnlySet<int>? reservedPorts = null)
+    {
+        var bindings = MoveXrayOnlyRealityBindings(snapshot, currentBindings);
+        var previousSuggested = previousSnapshot?.Targets
+            .Where(target => target.SuggestedPort is >= 1 and <= 65535)
+            .ToDictionary(target => target.Id, target => target.SuggestedPort!.Value, StringComparer.Ordinal)
+            ?? new Dictionary<string, int>(StringComparer.Ordinal);
+        var targetsById = snapshot.Targets.ToDictionary(target => target.Id, StringComparer.Ordinal);
+
+        var candidateMoves = new Dictionary<int, (int NewPort, ECoreType Core)>();
+        var portsByTarget = bindings.ToLookup(binding => binding.TargetId, binding => binding.Port, StringComparer.Ordinal);
+        for (var i = 0; i < bindings.Count; i++)
+        {
+            var binding = bindings[i];
+            if (!targetsById.TryGetValue(binding.TargetId, out var target)
+                || target.SuggestedPort is not (>= 1 and <= 65535))
+            {
+                continue;
+            }
+            var newPort = target.SuggestedPort.Value;
+            if (!previousSuggested.TryGetValue(binding.TargetId, out var oldPort)
+                || oldPort == newPort
+                || binding.Port != oldPort
+                || portsByTarget[binding.TargetId].Contains(newPort))
+            {
+                continue;
+            }
+            var core = target.Supports(binding.Core) ? binding.Core : Cores.FirstOrDefault(target.Supports);
+            if (core != default)
+            {
+                candidateMoves[i] = (newPort, core);
+            }
+        }
+
+        var skippedConflicts = 0;
+        bool pruned;
+        do
+        {
+            pruned = false;
+            var stationaryPorts = bindings
+                .Select((binding, index) => (binding.Port, index))
+                .Where(entry => !candidateMoves.ContainsKey(entry.index))
+                .Select(entry => entry.Port)
+                .ToHashSet();
+            var claimedNewPorts = new HashSet<int>();
+            var toDrop = new List<int>();
+            foreach (var (index, move) in candidateMoves)
+            {
+                if (stationaryPorts.Contains(move.NewPort)
+                    || reservedPorts?.Contains(move.NewPort) == true
+                    || !claimedNewPorts.Add(move.NewPort))
+                {
+                    toDrop.Add(index);
+                }
+            }
+            foreach (var index in toDrop)
+            {
+                candidateMoves.Remove(index);
+                skippedConflicts++;
+                pruned = true;
+            }
+        } while (pruned);
+
+        var updatedCount = 0;
+        foreach (var (index, move) in candidateMoves)
+        {
+            bindings[index] = bindings[index] with { Port = move.NewPort, Core = move.Core };
+            updatedCount++;
+        }
+
+        var occupiedPorts = bindings.Select(binding => binding.Port).ToHashSet();
+        var boundTargets = bindings.Select(binding => binding.TargetId).ToHashSet(StringComparer.Ordinal);
+        var addedCount = 0;
+        foreach (var target in snapshot.Targets)
+        {
+            if (target.SuggestedPort is not (>= 1 and <= 65535) || boundTargets.Contains(target.Id))
+            {
+                continue;
+            }
+            var port = target.SuggestedPort.Value;
+            var core = Cores.FirstOrDefault(target.Supports);
+            if (core == default)
+            {
+                continue;
+            }
+            if (reservedPorts?.Contains(port) == true || !occupiedPorts.Add(port))
+            {
+                skippedConflicts++;
+                continue;
+            }
+            bindings.Add(new PanelPortBinding(port, target.Id, core));
+            boundTargets.Add(target.Id);
+            addedCount++;
+        }
+
+        return new PanelPortSyncResult(bindings, addedCount, updatedCount, skippedConflicts);
+    }
 
     public static string CoreLabel(ECoreType core) => core switch
     {

@@ -109,6 +109,15 @@
                 DockPanel.Dock="Right"
                 Style="{StaticResource DefButton}" />
             <Button
+                x:Name="syncPanelPortsButton"
+                Margin="8,0,0,0"
+                Click="SyncPanelPorts"
+                Content="同步面板端口"
+                DockPanel.Dock="Right"
+                IsEnabled="False"
+                Style="{StaticResource DefButton}"
+                ToolTip="使用面板设置的端口映射覆盖当前本地端口绑定。" />
+            <Button
                 Margin="8,0,0,0"
                 Click="SyncSubscription"
                 Content="同步订阅"
