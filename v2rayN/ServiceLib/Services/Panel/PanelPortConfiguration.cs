@@ -1,6 +1,3 @@
-using YamlDotNet.Core;
-using YamlDotNet.RepresentationModel;
-
 namespace ServiceLib.Services.Panel;
 
 public sealed record PanelCoreConfiguration(ECoreType Core, IReadOnlyList<int> Ports, string Contents);
@@ -256,7 +253,7 @@ public static class PanelPortConfiguration
             {
                 ECoreType.Xray => Xray(ports).ToJsonString(),
                 ECoreType.sing_box => SingBox(ports).ToJsonString(),
-                ECoreType.mihomo => SaveYaml(Mihomo(ports, snapshot.Mihomo)),
+                ECoreType.mihomo => YamlUtils.ToYaml(Mihomo(ports, snapshot.Mihomo)),
                 _ => throw new InvalidDataException("不支持所选内核。"),
             };
             return new PanelCoreConfiguration(group.Key, ports.Select(route => route.Binding.Port).ToArray(), contents);
@@ -321,13 +318,26 @@ public static class PanelPortConfiguration
         return outbound;
     }
 
-    private static JsonObject Mihomo(List<PortRoute> ports, PanelMihomo snapshot)
+    public static JsonObject BuildMihomoPrimary(PanelMihomo snapshot, string name)
+    {
+        var (proxies, groups) = MihomoDependencies(snapshot, [name]);
+        var primary = proxies.OfType<JsonObject>().SingleOrDefault(proxy => (string?)proxy["name"] == name)
+            ?? throw new InvalidDataException("主节点缺少对应的 Mihomo 出站。");
+        // Rule text uses a fixed target, never a subscription-supplied display name (which may contain commas).
+        if (proxies.Concat(groups).Any(node => node != primary && (string?)node?["name"] == Global.ProxyTag))
+        {
+            throw new InvalidDataException("Mihomo 上游名称与主节点出站名称冲突。");
+        }
+        primary["name"] = Global.ProxyTag;
+        return new JsonObject { ["proxies"] = proxies, ["proxy-groups"] = groups };
+    }
+
+    private static (JsonArray Proxies, JsonArray Groups) MihomoDependencies(PanelMihomo snapshot, IEnumerable<string> targets)
     {
         var availableProxies = snapshot.Proxies.ToDictionary(proxy => (string)proxy["name"]!, StringComparer.Ordinal);
         var availableGroups = snapshot.ProxyGroups.ToDictionary(group => (string)group["name"]!, StringComparer.Ordinal);
         var proxies = new JsonArray();
         var groups = new JsonArray();
-        var listeners = new JsonArray();
         var included = new HashSet<string>(["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"], StringComparer.Ordinal);
         var stack = new HashSet<string>(StringComparer.Ordinal);
 
@@ -365,9 +375,19 @@ public static class PanelPortConfiguration
             included.Add(name);
         }
 
+        foreach (var name in targets)
+        {
+            Include(name);
+        }
+        return (proxies, groups);
+    }
+
+    private static JsonObject Mihomo(List<PortRoute> ports, PanelMihomo snapshot)
+    {
+        var (proxies, groups) = MihomoDependencies(snapshot, ports.Select(route => route.Target.Mihomo!));
+        var listeners = new JsonArray();
         foreach (var route in ports)
         {
-            Include(route.Target.Mihomo!);
             listeners.Add(new JsonObject
             {
                 ["name"] = route.Inbound, ["type"] = "socks", ["listen"] = Global.Loopback,
@@ -379,26 +399,6 @@ public static class PanelPortConfiguration
             ["mode"] = "global", ["allow-lan"] = false, ["ipv6"] = true, ["log-level"] = "warning",
             ["proxies"] = proxies, ["proxy-groups"] = groups, ["listeners"] = listeners,
         };
-    }
-
-    private static string SaveYaml(JsonObject configuration)
-    {
-        static YamlNode ToYaml(JsonNode? node)
-        {
-            return node switch
-            {
-                JsonObject mapping => new YamlMappingNode(mapping.Select(property =>
-                    new KeyValuePair<YamlNode, YamlNode>(new YamlScalarNode(property.Key), ToYaml(property.Value)))),
-                JsonArray sequence => new YamlSequenceNode(sequence.Select(ToYaml)),
-                JsonValue value when value.GetValueKind() == JsonValueKind.String =>
-                    new YamlScalarNode(value.GetValue<string>()) { Style = ScalarStyle.DoubleQuoted },
-                _ => new YamlScalarNode(node?.ToJsonString() ?? "null") { Style = ScalarStyle.Plain },
-            };
-        }
-
-        using var writer = new StringWriter();
-        new YamlStream(new YamlDocument(ToYaml(configuration))).Save(writer, false);
-        return writer.ToString();
     }
 
     private sealed record PortRoute(PanelPortBinding Binding, PanelTarget Target)

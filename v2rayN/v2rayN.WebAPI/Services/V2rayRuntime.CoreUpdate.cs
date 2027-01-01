@@ -86,8 +86,11 @@ public sealed partial class V2rayRuntime
             .Distinct(StringComparer.Ordinal)
             .ToArray();
         var preReleaseNames = GetAvailablePreReleaseUpdateTargets();
-        // Older clients still submit a single switch. An explicit per-target list takes
-        // precedence, including an empty list, and is independent of update selections.
+        // A legacy global switch must not opt users into a rolling core or reset newer per-core choices.
+        if (input.CheckPreReleaseCoreTypes == null)
+        {
+            preReleaseNames.IntersectWith([nameof(ECoreType.Xray), WebUpdateTarget]);
+        }
         var requestedPreReleaseNames = NormalizeWebUpdateTargets(input.CheckPreReleaseCoreTypes)?.ToArray()
             ?? (input.PreRelease ? preReleaseNames.ToArray() : []);
         if (requestedNames.Any(name => name != GeoFilesUpdateTarget && !supportedNames.Contains(name))
@@ -723,6 +726,7 @@ public sealed partial class V2rayRuntime
             }
 
             PublishCoreUpdateProgress(coreType, "verifying", isComplete: false, success: false, IsCoreTypeRunning(coreType), check.Version?.ToString(), null, batch);
+            await check.VerifyArchiveAsync(archivePath, cancellationToken);
             await CoreUpdatePackageStager.ExtractAsync(coreType, archivePath, packagePath, cancellationToken);
             var coreInfo = CoreInfoManager.Instance.GetCoreInfo(coreType)
                 ?? throw new InvalidOperationException($"{coreType} version metadata is unavailable.");

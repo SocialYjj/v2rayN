@@ -282,47 +282,33 @@ public partial class CheckUpdateViewModel : MyReactiveObject
         if (model.CoreType.HasValue)
         {
             using var downloadService = await DownloadService.CreateDownloadServiceWithCheck(EnableUpdateViaProxy);
-            await new UpdateService(downloadService, _config, _updateUI).CheckUpdateCore(model.CoreType.Value, preRelease)
-                .ContinueWith(t => UpdatedPlusPlus(model.CoreType, ""));
+            await new UpdateService(downloadService, _config, _updateUI).CheckUpdateCore(model.CoreType.Value, preRelease);
+            UpdatedPlusPlus(model.CoreType, "");
         }
     }
 
     private async Task UpdateFinished()
     {
-        if (_lstUpdated.Count > 0 && _lstUpdated.Count(x => x.IsFinished == true) == _lstUpdated.Count)
+        if (_lstUpdated.Any(x => x.IsFinished != true) || !_lstUpdated.Any(x => x.IsGeoFile || !string.IsNullOrEmpty(x.FileName)))
         {
-            await UpdateFinishedSub(false);
-            await Task.Delay(2000);
-            await UpgradeCore();
+            return;
+        }
+        var active = CoreManager.Instance.HasRunningCore ? await ConfigDbQuery.GetProfileItem(_config.IndexId) : null;
+        var activeCore = active == null ? (ECoreType?)null : AppManager.Instance.GetCoreType(active, active.ConfigType);
+        await CoreManager.Instance.CoreStop();
+        try
+        {
+            await UpgradeCore(activeCore);
 
             if (_lstUpdated.Any(x => x.CoreType == _v2rayN && x.IsFinished == true))
             {
                 await Task.Delay(1000);
                 await UpgradeN();
             }
-            await Task.Delay(1000);
-            await UpdateFinishedSub(true);
         }
-    }
-
-    private async Task UpdateFinishedSub(bool blReload)
-    {
-        RxSchedulers.MainThreadScheduler.Schedule(() =>
+        finally
         {
-            _ = UpdateFinishedResult(blReload);
-        });
-        await Task.CompletedTask;
-    }
-
-    public async Task UpdateFinishedResult(bool blReload)
-    {
-        if (blReload)
-        {
-            ReloadRequested.Publish();
-        }
-        else
-        {
-            await CoreManager.Instance.CoreStop();
+            RxSchedulers.MainThreadScheduler.Schedule(() => ReloadRequested.Publish());
         }
     }
 
@@ -355,7 +341,7 @@ public partial class CheckUpdateViewModel : MyReactiveObject
         }
     }
 
-    private async Task UpgradeCore()
+    private async Task UpgradeCore(ECoreType? activeCore)
     {
         foreach (var item in _lstUpdated)
         {
@@ -373,7 +359,27 @@ public partial class CheckUpdateViewModel : MyReactiveObject
             var coreTypeStr = item.CoreType?.ToString() ?? "";
             var toPath = Utils.GetBinPath("", coreTypeStr);
 
-            if (fileName.Contains(".tar.gz"))
+            if (Utils.IsWindows() && item.CoreType is ECoreType.mihomo or ECoreType.sing_box)
+            {
+                try
+                {
+                    var current = item.CoreType == activeCore
+                        ? await File.ReadAllTextAsync(Utils.GetBinConfigPath(Global.CoreConfigFileName))
+                        : null;
+                    await WindowsCorePackage.InstallAsync(item.CoreType.Value, fileName, toPath, current);
+                }
+                catch (Exception ex)
+                {
+                    Logging.SaveLog(_tag, ex);
+                    await UpdateView(item.CoreType, $"{ResUI.OperationFailed}: {ex.Message}");
+                    continue;
+                }
+                finally
+                {
+                    File.Delete(fileName);
+                }
+            }
+            else if (fileName.Contains(".tar.gz"))
             {
                 FileUtils.DecompressTarFile(fileName, toPath);
                 var dir = new DirectoryInfo(toPath);

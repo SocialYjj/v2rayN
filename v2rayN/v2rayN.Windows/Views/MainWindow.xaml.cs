@@ -181,10 +181,10 @@ public partial class MainWindow
         btnPanelPorts.Content = show ? "返回节点列表" : "聚合面板";
     }
 
-    private async Task ActivatePanelPrimaryAsync(string link, PanelTarget target)
+    private async Task ActivatePanelPrimaryAsync(PanelPortWorkspace workspace, PanelTarget target)
     {
         var viewModel = ViewModel ?? throw new InvalidOperationException();
-        await PanelPrimaryProfile.ActivateAsync(link, target, viewModel.ReloadAndCheckAsync);
+        await PanelPrimaryProfile.ActivateAsync(workspace, target, viewModel.ReloadAndCheckAsync);
         await viewModel.ProfilesViewModel.RefreshServers();
     }
 

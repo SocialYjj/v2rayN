@@ -12,7 +12,7 @@ public partial class PanelPortsView : UserControl, IDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer _searchTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(160) };
-    private readonly Func<string, PanelTarget, Task> _activatePrimary;
+    private readonly Func<PanelPortWorkspace, PanelTarget, Task> _activatePrimary;
     private PanelPortWorkspace? _workspace;
     private PanelPortRuntime? _runtime;
     private ILookup<string, TargetRow> _targetsByCategory = Enumerable.Empty<TargetRow>().ToLookup(row => row.Category);
@@ -40,7 +40,7 @@ public partial class PanelPortsView : UserControl, IDisposable
         }
     }
 
-    public PanelPortsView(Func<string, PanelTarget, Task> activatePrimary)
+    public PanelPortsView(Func<PanelPortWorkspace, PanelTarget, Task> activatePrimary)
     {
         _activatePrimary = activatePrimary;
         InitializeComponent();
@@ -512,15 +512,15 @@ public partial class PanelPortsView : UserControl, IDisposable
             return Task.CompletedTask;
         }
 
-        if (PanelPrimaryProfile.CoreFor(target) is null)
+        if (target.PrimaryCore() is null)
         {
-            statusText.Text = "请选择支持 Xray 或 sing-box 的单节点作为主节点。";
+            statusText.Text = "请选择支持 Xray、sing-box 或 Mihomo 的单节点作为主节点。";
             return Task.CompletedTask;
         }
 
         return RunOperationAsync("正在应用主节点…", async () =>
         {
-            await _activatePrimary(workspace.Link, target);
+            await _activatePrimary(workspace, target);
             _managedPrimaryKey = row.PrimaryTargetKey;
             var mainPort = AppManager.Instance.GetLocalPort(EInboundProtocol.socks);
             return $"已设为主节点：{target.Name}。主节点本地端口 {mainPort}。";
@@ -575,7 +575,7 @@ public partial class PanelPortsView : UserControl, IDisposable
 
         var selected = SelectedRow;
         var canTestProxy = !_busy && selection.Any(row => row.CanTestProxy);
-        menuSetPrimary.IsEnabled = !_busy && PanelPrimaryProfile.CoreFor(selected?.Target) is not null;
+        menuSetPrimary.IsEnabled = !_busy && selected?.Target?.PrimaryCore() is not null;
         menuViewNode.Visibility = selected is { Category: "node", Target: not null } ? Visibility.Visible : Visibility.Collapsed;
         menuTcpLatency.IsEnabled = !_busy && selection.Any(row => row.CanTestTcp);
         menuProxyLatency.IsEnabled = canTestProxy;

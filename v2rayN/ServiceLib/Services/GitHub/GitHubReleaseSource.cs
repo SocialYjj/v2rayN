@@ -7,6 +7,15 @@ namespace ServiceLib.Services.GitHub;
 /// </summary>
 public class GitHubReleaseSource(DownloadService downloadService, Func<GitHubReleaseProgress, Task>? progressFunc = null)
 {
+    public async Task<UpdateResult?> GetMihomoAlpha(CoreInfo coreInfo, string urlTemplate, CancellationToken cancellationToken)
+    {
+        await Report(coreInfo, EGitHubReleaseStage.ReleasesApi);
+        var url = $"{coreInfo.ReleaseApiUrl}/tags/{GitHubReleaseSelector.MihomoAlphaTag}";
+        var json = await downloadService.TryDownloadString(url, cancellationToken);
+        return json.IsNullOrEmpty() ? null
+            : GitHubReleaseSelector.SelectMihomoAlpha(JsonUtils.Deserialize<GitHubRelease>(json), urlTemplate);
+    }
+
     public async Task<string?> GetLatestPanelTag(CoreInfo coreInfo, bool preRelease, CancellationToken cancellationToken = default)
     {
         if (!preRelease)
@@ -73,7 +82,7 @@ public class GitHubReleaseSource(DownloadService downloadService, Func<GitHubRel
         {
             await Report(coreInfo, EGitHubReleaseStage.GitRefs);
 
-            var tagName = await GetTagViaGitRefs(coreInfo, cancellationToken);
+            var tagName = await GetTagViaGitRefs(coreInfo, preRelease, cancellationToken);
             if (!string.IsNullOrEmpty(tagName))
             {
                 return tagName;
@@ -157,10 +166,15 @@ public class GitHubReleaseSource(DownloadService downloadService, Func<GitHubRel
         }
 
         var releases = JsonUtils.Deserialize<List<GitHubRelease>>(result);
+        if (coreInfo.CoreType == ECoreType.sing_box && preRelease)
+        {
+            releases = releases?.Where(r => !r.Draft && r.Prerelease && GitHubReleaseSelector.IsSingBoxPreview(r.TagName))
+                .OrderByDescending(r => SemanticVersion.ParseOrZero(r.TagName)).ToList();
+        }
         return GitHubReleaseSelector.SelectTag(releases, preRelease, coreInfo.LockedMaxVersion);
     }
 
-    private async Task<string?> GetTagViaGitRefs(CoreInfo coreInfo, CancellationToken cancellationToken)
+    private async Task<string?> GetTagViaGitRefs(CoreInfo coreInfo, bool preRelease, CancellationToken cancellationToken)
     {
         var result = await downloadService.TryDownloadString(coreInfo.GitInfoRefsUrl, cancellationToken);
         if (result.IsNullOrEmpty())
@@ -171,6 +185,7 @@ public class GitHubReleaseSource(DownloadService downloadService, Func<GitHubRel
         var tags = GitHubRefsParser.ParseTags(result);
         var lockedMaxVersion = coreInfo.LockedMaxVersion ?? new SemanticVersion(int.MaxValue, int.MaxValue, int.MaxValue);
         var sortedTags = tags
+            .Where(tag => coreInfo.CoreType != ECoreType.sing_box || !preRelease || GitHubReleaseSelector.IsSingBoxPreview(tag))
             .Select(tag => new { Tag = tag, IsValid = SemanticVersion.TryParse(tag, out var v), Version = v })
             .Where(x => x.IsValid && x.Version <= lockedMaxVersion)
             .OrderByDescending(x => x.Version)

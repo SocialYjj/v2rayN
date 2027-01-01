@@ -7,6 +7,52 @@ namespace ServiceLib.Tests.Services;
 public class PanelPortConfigurationTests
 {
     [Test]
+    public async Task PrimaryMaintainsNativePriorityAndPermitsMihomoOnlyNodes()
+    {
+        var snapshot = Snapshot();
+        var node = snapshot.Targets[0];
+        await (node.PrimaryCore() == ECoreType.Xray).Should().BeTrue();
+        node.Native.Remove("xray");
+        await (node.PrimaryCore() == ECoreType.sing_box).Should().BeTrue();
+        node.Native.Clear();
+        await (node.PrimaryCore() == ECoreType.mihomo).Should().BeTrue();
+        await snapshot.Targets[1].PrimaryCore().Should().BeNull();
+        var unsupported = new PanelTarget { Id = "missing", Name = "Missing", Kind = "node" };
+        await unsupported.PrimaryCore().Should().BeNull();
+    }
+
+    [Test]
+    public async Task PrimaryKeepsOnlyItsMihomoDependenciesWithoutChangingFixedPorts()
+    {
+        var snapshot = Snapshot();
+        var primary = PanelPortConfiguration.BuildMihomoPrimary(snapshot.Mihomo, "VPN");
+        var proxies = primary["proxies"]!.AsArray();
+        await proxies.Select(node => (string)node!["name"]!).Should().BeEquivalentTo(["Origin", "proxy"]);
+        await ((string)proxies[1]!["dialer-proxy"]!).Should().BeEqualTo("前置池");
+        await primary["proxy-groups"]!.AsArray().Count.Should().BeEqualTo(1);
+        await primary.ContainsKey("listeners").Should().BeFalse();
+        await ((string)snapshot.Mihomo.Proxies[1]["name"]!).Should().BeEqualTo("VPN");
+        var fixedPorts = PanelPortConfiguration.Build(snapshot,
+            Enumerable.Range(42000, 8).Select(port => new PanelPortBinding(port, "pool", ECoreType.mihomo)).ToList());
+        await fixedPorts.Single().Ports.Should().BeEquivalentTo(Enumerable.Range(42000, 8));
+        await fixedPorts.Single().Contents.Contains("VPN").Should().BeTrue();
+    }
+
+    [Test]
+    public async Task InvalidMihomoPrimaryCannotBecomeAnotherProxyOrDefaultToDirect()
+    {
+        var snapshot = Snapshot();
+        foreach (var invalid in new[] { "DIRECT", "missing", "前置池" })
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => Task.Run(() =>
+                PanelPortConfiguration.BuildMihomoPrimary(snapshot.Mihomo, invalid)));
+        }
+        snapshot.Mihomo.Proxies[0]["dialer-proxy"] = "VPN";
+        await Assert.ThrowsAsync<InvalidDataException>(() => Task.Run(() =>
+            PanelPortConfiguration.BuildMihomoPrimary(snapshot.Mihomo, "VPN")));
+    }
+
+    [Test]
     public async Task MultiplePortsOnTheSameTargetUseTheAssignedCores()
     {
         var snapshot = Snapshot();

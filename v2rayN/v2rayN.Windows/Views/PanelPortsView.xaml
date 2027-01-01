@@ -10,7 +10,7 @@
     <UserControl.Resources>
         <BooleanToVisibilityConverter x:Key="ShowSavedPort" />
         <DataTemplate x:Key="PanelTrafficHeader">
-            <TextBlock Text="{Binding}" ToolTip="累计独立端口与 Xray 主节点的代理流量；sing-box 主节点流量不计入。" />
+            <TextBlock Text="{Binding}" ToolTip="累计独立端口与 Xray 主节点的代理流量；sing-box 和 Mihomo 主节点流量不计入。" />
         </DataTemplate>
         <Style x:Key="TrimmedTargetText" TargetType="TextBlock">
             <Setter Property="TextTrimming" Value="CharacterEllipsis" />

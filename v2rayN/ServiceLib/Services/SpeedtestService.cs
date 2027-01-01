@@ -221,6 +221,13 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
             {
                 try
                 {
+                    if (item.CoreType == ECoreType.mihomo && item.ConfigType == EConfigType.Outbound)
+                    {
+                        // The address is a stored profile filename, not a TCP host.
+                        await UpdateFunc(item.IndexId, ResUI.SpeedtestingSkip);
+                        completedIds.TryAdd(item.IndexId, 0);
+                        return;
+                    }
                     var responseTime = await GetTcpingTime(item.Address, item.Port, innerCt);
 
                     ProfileExManager.Instance.SetTestDelay(item.IndexId, responseTime);
@@ -642,6 +649,10 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
             lstTest.Add(lst2.Skip(num * pageSize).Take(pageSize).ToList());
         }
 
+        foreach (var primary in lstSelected.Where(item => item.CoreType == ECoreType.mihomo && item.ConfigType == EConfigType.Outbound))
+        {
+            lstTest.Add([primary]);
+        }
         return lstTest;
     }
 

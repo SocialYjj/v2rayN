@@ -60,6 +60,8 @@ public class SemanticVersion : IEquatable<SemanticVersion>, IComparable
 
     public static SemanticVersion Zero => new(0, 0, 0);
 
+    public bool IsPrerelease => prerelease != null;
+
     public bool Equals(SemanticVersion? other)
     {
         if (other is null)

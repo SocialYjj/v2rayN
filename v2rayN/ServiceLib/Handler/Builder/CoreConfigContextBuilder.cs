@@ -51,7 +51,7 @@ public class CoreConfigContextBuilder
             IsMacOS = Utils.IsMacOS(),
             IsLinux = Utils.IsLinux(),
             HasGlobalIPv6Address = Utils.HasGlobalIPv6Address(),
-            ProtectCoreTypeList = config.TunModeItem.EnableTun ? [ECoreType.Xray, ECoreType.sing_box] : []
+            ProtectCoreTypeList = config.TunModeItem.EnableTun ? [ECoreType.Xray, ECoreType.sing_box, runCoreType] : []
         };
         var validatorResult = NodeValidatorResult.Empty();
         var (actNode, nodeValidatorResult) = await ResolveNodeAsync(context, node);
@@ -546,7 +546,7 @@ public class CoreConfigContextBuilder
         ProfileItem? itemSocks = null;
         var enableLegacyProtect = config.TunModeItem.EnableLegacyProtect;
         if (node.ConfigType != EConfigType.Custom
-            && coreType != ECoreType.sing_box
+            && coreType is not (ECoreType.sing_box or ECoreType.mihomo)
             && config.TunModeItem.EnableTun
             && enableLegacyProtect)
         {

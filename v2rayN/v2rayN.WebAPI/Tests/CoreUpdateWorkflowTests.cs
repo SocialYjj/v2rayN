@@ -17,7 +17,16 @@ public class CoreUpdateWorkflowTests
     }
 
     [Test]
-    public async Task CoreVersionCheckStillRequiresExpectedNameAndSemanticVersion()
+    public async Task CoreVersionCheckRecognizesMihomoAlphaButNotTheGoToolchain()
+    {
+        await CoreExecutableVersionCheck.IsValid("Mihomo Meta alpha-65f9593 windows amd64 with go1.26.12", "Mihomo")
+            .Should().BeTrue();
+        await CoreExecutableVersionCheck.IsValid("Mihomo Meta development build with Go 1.26.12", "Mihomo")
+            .Should().BeFalse();
+    }
+
+    [Test]
+    public async Task CoreVersionCheckStillRequiresExpectedNameAndCoreVersion()
     {
         await CoreExecutableVersionCheck.IsValid("Xray 25.9.11", "Mihomo").Should().BeFalse();
         await CoreExecutableVersionCheck.IsValid("Mihomo Meta development build", "Mihomo").Should().BeFalse();
@@ -293,8 +302,10 @@ public class CoreUpdateWorkflowTests
         var manager = CoreInfoManager.Instance;
         await manager.GetCheckPreRelease(ECoreType.Xray, true).Should().BeTrue();
         await manager.GetCheckPreRelease(ECoreType.v2rayN, true).Should().BeTrue();
-        await manager.GetCheckPreRelease(ECoreType.mihomo, true).Should().BeFalse();
-        await manager.GetCheckPreRelease(ECoreType.sing_box, true).Should().BeFalse();
+        await manager.GetCheckPreRelease(ECoreType.mihomo, true).Should().BeTrue();
+        await manager.GetCheckPreRelease(ECoreType.sing_box, true).Should().BeTrue();
+        await manager.GetCheckPreRelease(ECoreType.mihomo, false).Should().BeFalse();
+        await manager.GetCheckPreRelease(ECoreType.sing_box, false).Should().BeFalse();
     }
 
     [Test]

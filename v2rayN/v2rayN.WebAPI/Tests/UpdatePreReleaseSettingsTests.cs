@@ -133,9 +133,26 @@ public class UpdatePreReleaseSettingsTests
     }
 
     [Test]
+    [Arguments("mihomo", "sing_box")]
+    [Arguments("sing_box", "mihomo")]
+    public async Task CorePreviewIsIndependentAndLegacyUpdatesPreserveIt(string selected, string other)
+    {
+        using var fixture = new RuntimeFixture();
+        var saved = await fixture.Runtime.SaveCoreUpdateSettingsAsync(new CoreUpdateSettingsInput([selected], false, false, [selected]));
+        await saved.Success.Should().BeTrue();
+        await fixture.Runtime.GetUpdatePreRelease(selected).Should().BeTrue();
+        await fixture.Runtime.GetUpdatePreRelease(other).Should().BeFalse();
+
+        await fixture.Runtime.SaveCoreUpdateSettingsAsync(new CoreUpdateSettingsInput([], true, false, null));
+        var restored = await fixture.ReadSavedConfigAsync();
+        await restored.CheckUpdateItem.CheckPreReleaseCoreTypes.Contains(selected).Should().BeTrue();
+        await restored.CheckUpdateItem.CheckPreReleaseCoreTypes.Contains(other).Should().BeFalse();
+    }
+
+    [Test]
     [Arguments("GeoFiles")]
     [Arguments("v2rayN")]
-    [Arguments("mihomo")]
+    [Arguments("unknown-core")]
     public async Task InvalidPerTargetPreReleaseSettingsDoNotMutateConfig(string target)
     {
         using var fixture = new RuntimeFixture();

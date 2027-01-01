@@ -91,7 +91,7 @@ public sealed class CoreInfoManager
         return type switch
         {
             ECoreType.v2rayN => preRelease,
-            ECoreType.Xray => preRelease,
+            ECoreType.Xray or ECoreType.mihomo or ECoreType.sing_box => preRelease,
             _ => false,
         };
     }
@@ -323,10 +323,13 @@ public sealed class CoreInfoManager
 
         if (Utils.IsWindows())
         {
+            if (RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+            {
+                names.Add("mihomo-windows-arm64");
+            }
             names.Add("mihomo-windows-amd64-v1");
             names.Add("mihomo-windows-amd64-compatible");
             names.Add("mihomo-windows-amd64");
-            names.Add("mihomo-windows-arm64");
         }
         else if (Utils.IsLinux())
         {

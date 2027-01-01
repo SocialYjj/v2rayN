@@ -432,9 +432,9 @@ public class DownloadService : IDisposable
     }
 
     /// <summary>
-    ///     Checks whether the specified TCP endpoint is reachable.
+    ///     Waits for a local SOCKS5 listener that accepts unauthenticated connections.
     /// </summary>
-    private static async Task<bool> SocksPortCheck(string ip, int port, CancellationToken cancellationToken = default)
+    internal static async Task<bool> SocksPortCheck(string ip, int port, CancellationToken cancellationToken = default)
     {
         using var rootTimeOutCts = new CancellationTokenSource(Global.LocalFetch);
         using var rootCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, rootTimeOutCts.Token);
@@ -457,13 +457,8 @@ public class DownloadService : IDisposable
 
                 await stream.WriteAsync(greeting, linkedToken);
 
-                var read = await stream.ReadAsync(buf.AsMemory(0, 2), linkedToken);
-
-                // Server selection: VER=5, METHOD=0x00 — proxy is fully ready
-                if (read == 2 && buf[0] == 0x05)
-                {
-                    return true;
-                }
+                await stream.ReadExactlyAsync(buf, linkedToken);
+                return buf[0] == 0x05 && buf[1] == 0x00;
             }
             catch (OperationCanceledException)
             {

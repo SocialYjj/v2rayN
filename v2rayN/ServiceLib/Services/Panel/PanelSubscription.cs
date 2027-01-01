@@ -33,6 +33,21 @@ public sealed class PanelTarget
     public string? Mihomo { get; init; }
     public Dictionary<string, JsonObject> Native { get; init; } = [];
 
+    public ECoreType? PrimaryCore()
+    {
+        if (Kind == "node")
+        {
+            foreach (var core in PanelPortConfiguration.Cores)
+            {
+                if (Supports(core))
+                {
+                    return core;
+                }
+            }
+        }
+        return null;
+    }
+
     public bool Supports(ECoreType core) => core switch
     {
         ECoreType.Xray => Native.ContainsKey("xray"),

@@ -9,19 +9,6 @@ internal static class PanelPrimaryProfile
 {
     private static readonly Regex _legacyIndex = new(@"\Apanel-[0-9A-F]{64}\z", RegexOptions.CultureInvariant);
 
-    public static ECoreType? CoreFor(PanelTarget? target)
-    {
-        if (target?.Kind != "node")
-        {
-            return null;
-        }
-        if (target.Supports(ECoreType.Xray))
-        {
-            return ECoreType.Xray;
-        }
-        return target.Supports(ECoreType.sing_box) ? ECoreType.sing_box : null;
-    }
-
     public static async Task<string?> ReadManagedTargetKeyAsync()
     {
         var profile = await ConfigDbQuery.GetProfileItem(PanelTargetIdentity.ManagedProfileId);
@@ -73,7 +60,7 @@ internal static class PanelPrimaryProfile
         }
     }
 
-    public static async Task<string> RefreshActiveAsync(PanelPortWorkspace workspace, Func<string, PanelTarget, Task> activate)
+    public static async Task<string> RefreshActiveAsync(PanelPortWorkspace workspace, Func<PanelPortWorkspace, PanelTarget, Task> activate)
     {
         if (ConfigTextHandler.Config.IndexId != PanelTargetIdentity.ManagedProfileId)
         {
@@ -88,7 +75,7 @@ internal static class PanelPrimaryProfile
 
         var endpoint = PanelSubscription.FromLink(workspace.Link).Endpoint;
         var target = workspace.Snapshot.Targets.FirstOrDefault(item => PanelTargetIdentity.ForTarget(endpoint, item.Id) == key);
-        if (target is null || CoreFor(target) is not { } core)
+        if (target?.PrimaryCore() is not { } core)
         {
             return "当前主节点不在新订阅中或不再支持主节点内核，原配置未改。";
         }
@@ -96,25 +83,25 @@ internal static class PanelPrimaryProfile
         var path = Utils.GetConfigPath(primary!.Address);
         if (primary.CoreType == core && primary.Remarks == target.Name && primary.Port == (target.RemotePort ?? 0)
             && File.Exists(path)
-            && JsonNode.DeepEquals(JsonNode.Parse(await File.ReadAllTextAsync(path)), GetOutbound(target, core)))
+            && JsonNode.DeepEquals(JsonNode.Parse(await File.ReadAllTextAsync(path)), GetOutbound(workspace, target, core)))
         {
             return string.Empty;
         }
 
-        await activate(workspace.Link, target);
+        await activate(workspace, target);
         return $"主节点「{target.Name}」已应用新配置。";
     }
 
-    public static async Task ActivateAsync(string link, PanelTarget target, Func<Task<bool>> reload)
+    public static async Task ActivateAsync(PanelPortWorkspace workspace, PanelTarget target, Func<Task<bool>> reload)
     {
-        var core = CoreFor(target) ?? throw new InvalidDataException("请选择支持 Xray 或 sing-box 的单节点作为主节点。");
+        var core = target.PrimaryCore() ?? throw new InvalidDataException("请选择支持 Xray、sing-box 或 Mihomo 的单节点作为主节点。");
         var info = CoreInfoManager.Instance.GetCoreInfo(core);
         if (string.IsNullOrEmpty(CoreInfoManager.Instance.GetCoreExecFile(info, out _)))
         {
             throw new InvalidDataException($"请安装 {PanelPortConfiguration.CoreLabel(core)} 内核。");
         }
 
-        var endpoint = PanelSubscription.FromLink(link).Endpoint;
+        var endpoint = PanelSubscription.FromLink(workspace.Link).Endpoint;
         var targetKey = PanelTargetIdentity.ForTarget(endpoint, target.Id);
         var profileId = PanelTargetIdentity.ManagedProfileId;
         var previous = await ConfigDbQuery.GetProfileItem(profileId);
@@ -132,7 +119,7 @@ internal static class PanelPrimaryProfile
             Port = target.RemotePort ?? 0,
             Address = $"{targetKey}.{Guid.NewGuid():N}.json",
         };
-        var outbound = GetOutbound(target, core);
+        var outbound = GetOutbound(workspace, target, core);
         var endpointOutbound = core == ECoreType.sing_box && (string?)outbound["type"] is "wireguard" or "masque";
         candidate.SetProtocolExtra(new ProtocolExtraItem { IsSingboxEndpoint = endpointOutbound ? true : null });
 
@@ -206,8 +193,13 @@ internal static class PanelPrimaryProfile
         await measurements.SaveTo();
     }
 
-    private static JsonObject GetOutbound(PanelTarget target, ECoreType core) =>
-        target.Native[core == ECoreType.Xray ? "xray" : "sing-box"];
+    private static JsonObject GetOutbound(PanelPortWorkspace workspace, PanelTarget target, ECoreType core) => core switch
+    {
+        ECoreType.Xray => target.Native["xray"],
+        ECoreType.sing_box => target.Native["sing-box"],
+        ECoreType.mihomo => PanelPortConfiguration.BuildMihomoPrimary(workspace.Snapshot.Mihomo, target.Mihomo!),
+        _ => throw new InvalidDataException("不支持的主节点内核。"),
+    };
 
     private static async Task SaveSelectionAsync()
     {

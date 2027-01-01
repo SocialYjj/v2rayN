@@ -53,9 +53,11 @@ public partial class AddServer2Window
         else if (profileItem.ConfigType is EConfigType.Outbound)
         {
             Title = ResUI.menuAddCustomOutboundServer;
-            cmbCoreType.ItemsSource = Global.CoreTypes;
+            var mihomo = profileItem.CoreType == ECoreType.mihomo;
+            cmbCoreType.ItemsSource = mihomo ? new[] { nameof(ECoreType.mihomo) } : Global.CoreTypes;
+            cmbCoreType.IsEnabled = !mihomo;
             gridCustomServer.Visibility = Visibility.Collapsed;
-            gridCustomOutbound.Visibility = Visibility.Visible;
+            gridCustomOutbound.Visibility = mihomo ? Visibility.Collapsed : Visibility.Visible;
         }
     }
 

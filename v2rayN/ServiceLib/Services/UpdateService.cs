@@ -60,59 +60,53 @@ public partial class UpdateService(DownloadService downloadService, Config confi
 
     public async Task CheckUpdateCore(ECoreType type, bool preRelease, CancellationToken cancellationToken = default)
     {
-        var url = string.Empty;
-        var fileName = string.Empty;
-
-        downloadService.UpdateCompleted += (sender2, args) =>
+        await UpdateFunc(false, string.Format(ResUI.MsgStartUpdating, type));
+        var update = await CheckUpdateAsync(type, preRelease, cancellationToken);
+        if (!update.Success)
         {
-            if (args.Success)
-            {
-                _ = UpdateFunc(false, ResUI.MsgDownloadV2rayCoreSuccessfully);
-                _ = UpdateFunc(false, ResUI.MsgUnpacking);
+            await UpdateFunc(false, update.Msg ?? ResUI.OperationFailed);
+            return;
+        }
 
-                try
-                {
-                    _ = UpdateFunc(true, fileName);
-                }
-                catch (Exception ex)
-                {
-                    _ = UpdateFunc(false, ex.Message);
-                }
+        var url = update.Url!;
+        var ext = url.EndsWith(".tar.gz", StringComparison.Ordinal) ? ".tar.gz" : Path.GetExtension(url);
+        var fileName = Utils.GetTempPath(Utils.GetGuid() + ext);
+        var completed = false;
+        Exception? failure = null;
+        downloadService.UpdateCompleted += (sender, progress) =>
+        {
+            if (progress.Success)
+            {
+                completed = true;
             }
             else
             {
-                _ = UpdateFunc(false, args.Msg);
+                _ = UpdateFunc(false, progress.Msg);
             }
         };
-        downloadService.Error += (sender2, args) =>
-        {
-            var ex = args.GetException();
-            var message = ex.Message;
-            if (ex.InnerException != null)
-            {
-                message += " | " + ex.InnerException.Message;
-            }
-            _ = UpdateFunc(false, message);
-        };
-
-        await UpdateFunc(false, string.Format(ResUI.MsgStartUpdating, type));
-        var result = await CheckUpdateAsync(type, preRelease, cancellationToken);
-        if (result.Success)
+        downloadService.Error += (_, error) => failure = error.GetException();
+        try
         {
             await UpdateFunc(false, string.Format(ResUI.MsgParsingSuccessfully, type));
-            await UpdateFunc(false, result.Msg);
-
-            url = result.Url!;
-            var ext = url.Contains(".tar.gz") ? ".tar.gz" : Path.GetExtension(url);
-            fileName = Utils.GetTempPath(Utils.GetGuid() + ext);
             await downloadService.DownloadFileAsync(new() { FileUrl = url, FilePath = fileName }, cancellationToken);
-        }
-        else
-        {
-            if (!result.Msg.IsNullOrEmpty())
+            if (failure != null || !completed || !File.Exists(fileName))
             {
-                await UpdateFunc(false, result.Msg);
+                throw new IOException(failure?.Message ?? ResUI.OperationFailed, failure);
             }
+            await update.VerifyArchiveAsync(fileName, cancellationToken);
+            await UpdateFunc(false, ResUI.MsgDownloadV2rayCoreSuccessfully);
+            await UpdateFunc(false, ResUI.MsgUnpacking);
+            await UpdateFunc(true, fileName);
+        }
+        catch (Exception ex)
+        {
+            File.Delete(fileName);
+            if (ex is OperationCanceledException)
+            {
+                throw;
+            }
+            Logging.SaveLog(_tag, ex);
+            await UpdateFunc(false, ex.Message);
         }
     }
 
@@ -174,37 +168,51 @@ public partial class UpdateService(DownloadService downloadService, Config confi
     {
         try
         {
-            var result = await GetRemoteVersion(type, preRelease, cancellationToken);
-            if (!result.Success || result.Version is null)
+            var coreInfo = CoreInfoManager.Instance.GetCoreInfo(type);
+            var template = await GetUrlFromCore(coreInfo);
+            if (coreInfo == null || string.IsNullOrEmpty(template))
             {
-                return result;
+                return new UpdateResult(false, ResUI.MsgNotSupport);
             }
-            return await ParseDownloadUrl(type, result, cancellationToken);
+
+            UpdateResult? release;
+            if (type == ECoreType.mihomo && preRelease)
+            {
+                release = await ReleaseSource.GetMihomoAlpha(coreInfo, template, cancellationToken);
+            }
+            else
+            {
+                var tag = type == ECoreType.v2rayN && PanelReleaseChannel.CurrentVersion is not null
+                    ? await ReleaseSource.GetLatestPanelTag(coreInfo, preRelease, cancellationToken)
+                    : await ReleaseSource.GetLatestTag(coreInfo, preRelease, cancellationToken);
+                release = SemanticVersion.TryParse(tag, out _)
+                    ? new UpdateResult(tag!, string.Format(template, tag, tag!.RemovePrefix("v")))
+                    : null;
+            }
+            if (release == null)
+            {
+                return new UpdateResult(false, ResUI.OperationFailed);
+            }
+
+            var installed = type == ECoreType.v2rayN
+                ? Utils.GetVersionInfo()
+                : await GetCoreVersion(coreInfo, cancellationToken);
+            if (CoreReleaseVersion.NeedsUpdate(type, installed, release.Version!))
+            {
+                return release;
+            }
+            var message = type == ECoreType.v2rayN ? ResUI.IsLatestN : ResUI.IsLatestCore;
+            return new UpdateResult(false, string.Format(message, type, installed));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             Logging.SaveLog(_tag, ex);
-            await UpdateFunc(false, ex.Message);
             return new UpdateResult(false, ex.Message);
         }
-    }
-
-    private async Task<UpdateResult> GetRemoteVersion(ECoreType type, bool preRelease, CancellationToken cancellationToken = default)
-    {
-        var coreInfo = CoreInfoManager.Instance.GetCoreInfo(type);
-        if (coreInfo == null)
-        {
-            return new UpdateResult(false, "");
-        }
-
-        var tagName = type == ECoreType.v2rayN && PanelReleaseChannel.CurrentVersion is not null
-            ? await ReleaseSource.GetLatestPanelTag(coreInfo, preRelease, cancellationToken)
-            : await ReleaseSource.GetLatestTag(coreInfo, preRelease, cancellationToken);
-        if (string.IsNullOrEmpty(tagName))
-        {
-            return new UpdateResult(false, "");
-        }
-        return new UpdateResult(true, SemanticVersion.ParseOrZero(tagName));
     }
 
     private static string GetProgressMsg(GitHubReleaseProgress progress)
@@ -226,100 +234,15 @@ public partial class UpdateService(DownloadService downloadService, Config confi
         }
     }
 
-    [GeneratedRegex(@"v?(?<version>\d+\.\d+\.\d+(?:-[0-9a-zA-Z.-]+)?(?:\+[0-9a-zA-Z.-]+)?)", RegexOptions.IgnoreCase)]
-    private static partial Regex SemVerRegex();
-
-    private async Task<SemanticVersion> GetCoreVersion(ECoreType type, CancellationToken cancellationToken = default)
+    private static async Task<string?> GetCoreVersion(CoreInfo coreInfo, CancellationToken cancellationToken)
     {
-        try
+        var path = CoreInfoManager.Instance.GetCoreExecFile(coreInfo, out _);
+        if (string.IsNullOrEmpty(path))
         {
-            var coreInfo = CoreInfoManager.Instance.GetCoreInfo(type);
-            var filePath = string.Empty;
-            foreach (var name in coreInfo.CoreExes)
-            {
-                var vName = Utils.GetBinPath(Utils.GetExeName(name), coreInfo.CoreType.ToString());
-                if (File.Exists(vName))
-                {
-                    filePath = vName;
-                    break;
-                }
-            }
-
-            if (!File.Exists(filePath))
-            {
-                var msg = string.Format(ResUI.NotFoundCore, @"", "", "");
-                //ShowMsg(true, msg);
-                return SemanticVersion.Zero;
-            }
-
-            var result = await Utils.GetCliWrapOutput(filePath, coreInfo.VersionArg, cancellationToken);
-            var echo = result ?? "";
-            var version = SemVerRegex().Match(echo).Groups["version"].Value;
-            return SemanticVersion.ParseOrZero(version);
+            return null;
         }
-        catch (Exception ex)
-        {
-            Logging.SaveLog(_tag, ex);
-            await UpdateFunc(false, ex.Message);
-            return SemanticVersion.Zero;
-        }
-    }
-
-    private async Task<UpdateResult> ParseDownloadUrl(ECoreType type, UpdateResult result, CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var version = result.Version ?? new SemanticVersion(0, 0, 0);
-            var coreInfo = CoreInfoManager.Instance.GetCoreInfo(type);
-            var coreUrl = await GetUrlFromCore(coreInfo) ?? string.Empty;
-            SemanticVersion curVersion;
-            string message;
-            string? url;
-            switch (type)
-            {
-                case ECoreType.v2fly:
-                case ECoreType.Xray:
-                case ECoreType.v2fly_v5:
-                case ECoreType.mihomo:
-                    {
-                        curVersion = await GetCoreVersion(type, cancellationToken);
-                        message = string.Format(ResUI.IsLatestCore, type, curVersion.ToStandardVersionString("v"));
-                        url = string.Format(coreUrl, version);
-                        break;
-                    }
-
-                case ECoreType.sing_box:
-                    {
-                        curVersion = await GetCoreVersion(type, cancellationToken);
-                        message = string.Format(ResUI.IsLatestCore, type, curVersion.ToStandardVersionString("v"));
-                        url = string.Format(coreUrl, version, version.ToString().RemovePrefix("v"));
-                        break;
-                    }
-                case ECoreType.v2rayN:
-                    {
-                        curVersion = SemanticVersion.ParseOrZero(Utils.GetVersionInfo());
-                        message = string.Format(ResUI.IsLatestN, type, curVersion.ToStandardVersionString("v"));
-                        url = string.Format(coreUrl, version);
-                        break;
-                    }
-                default:
-                    throw new ArgumentException("Type");
-            }
-
-            if (curVersion >= version && !version.Equals(new SemanticVersion(0, 0, 0)))
-            {
-                return new UpdateResult(false, message);
-            }
-
-            result.Url = url;
-            return result;
-        }
-        catch (Exception ex)
-        {
-            Logging.SaveLog(_tag, ex);
-            await UpdateFunc(false, ex.Message);
-            return new UpdateResult(false, ex.Message);
-        }
+        var output = await Utils.GetCliWrapOutput(path, coreInfo.VersionArg, cancellationToken);
+        return CoreReleaseVersion.ReadInstalled(coreInfo.CoreType, output);
     }
 
     private async Task<string?> GetUrlFromCore(CoreInfo? coreInfo)

@@ -48,7 +48,7 @@ internal sealed record PanelNodePreview(PanelTarget Target, ProfileItem? Profile
         {
             IndexId = target.Id,
             ConfigType = configType.Value,
-            CoreType = PanelPrimaryProfile.CoreFor(target) ?? ECoreType.mihomo,
+            CoreType = target.PrimaryCore() ?? ECoreType.mihomo,
             Remarks = target.Name,
             Address = target.Server ?? string.Empty,
             Port = target.RemotePort ?? 0,

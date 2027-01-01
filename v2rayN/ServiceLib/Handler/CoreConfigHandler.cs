@@ -21,6 +21,10 @@ public static class CoreConfigHandler
                 _ => await GenerateClientCustomConfig(node, fileName)
             };
         }
+        else if (context.RunCoreType == ECoreType.mihomo)
+        {
+            result = await CoreConfigMihomoService.GenerateClientConfig(context, AppManager.Instance.StatePort2);
+        }
         else if (context.RunCoreType == ECoreType.sing_box)
         {
             result = new CoreConfigSingboxService(context).GenerateClientConfigContent();
@@ -136,7 +140,13 @@ public static class CoreConfigHandler
         var port = Utils.GetFreePort(initPort + testItem.QueueNum);
         testItem.Port = port;
 
-        if (context.RunCoreType == ECoreType.sing_box)
+        if (context.RunCoreType == ECoreType.mihomo)
+        {
+            var probe = CoreConfigMihomoService.BuildProbe(context, port);
+            result = new RetResult(true, ResUI.OperationSuccess, YamlUtils.ToYaml(probe));
+            testItem.AllowTest = true;
+        }
+        else if (context.RunCoreType == ECoreType.sing_box)
         {
             result = new CoreConfigSingboxService(context).GenerateClientSpeedtestConfig(port);
         }

@@ -71,6 +71,26 @@ public class YamlUtils
         return result;
     }
 
+    public static string ToYaml(JsonObject configuration)
+    {
+        static YamlNode ToYaml(JsonNode? node)
+        {
+            return node switch
+            {
+                JsonObject mapping => new YamlMappingNode(mapping.Select(property =>
+                    new KeyValuePair<YamlNode, YamlNode>(new YamlScalarNode(property.Key), ToYaml(property.Value)))),
+                JsonArray sequence => new YamlSequenceNode(sequence.Select(ToYaml)),
+                JsonValue value when value.GetValueKind() == JsonValueKind.String =>
+                    new YamlScalarNode(value.GetValue<string>()) { Style = ScalarStyle.DoubleQuoted },
+                _ => new YamlScalarNode(node?.ToJsonString() ?? "null") { Style = ScalarStyle.Plain },
+            };
+        }
+
+        using var writer = new StringWriter();
+        new YamlStream(new YamlDocument(ToYaml(configuration))).Save(writer, false);
+        return writer.ToString();
+    }
+
     public static string? PreprocessYaml(string str)
     {
         try

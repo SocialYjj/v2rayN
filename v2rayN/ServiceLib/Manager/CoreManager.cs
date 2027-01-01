@@ -101,8 +101,19 @@ public class CoreManager
             return false;
         }
 
+        if (mainContext.RunCoreType == ECoreType.mihomo && node.ConfigType == EConfigType.Outbound
+            && (!await DownloadService.SocksPortCheck(Global.Loopback, mainContext.AppConfig.Inbound.First().LocalPort)
+                || !HasRunningCore))
+        {
+            await CoreStop();
+            await UpdateFunc(true, "Mihomo 主节点未能启动本地混合端口。");
+            return false;
+        }
         _panelPrimaryTraffic = PanelPrimaryTraffic.Start(node, mainContext.RunCoreType);
-        await WaitForProxyPort(preContext);
+        if (preContext is { IsTunEnabled: true })
+        {
+            await DownloadService.SocksPortCheck(Global.Loopback, preContext.Node.Port);
+        }
         if (!await CoreStartPreService(preContext))
         {
             // Keep the ordinary proxy core available when only the optional TUN
@@ -122,6 +133,10 @@ public class CoreManager
 
     public async Task<ProcessService?> LoadCoreConfigSpeedtest(List<ServerTestItem> selecteds)
     {
+        if (selecteds is [{ CoreType: ECoreType.mihomo } single])
+        {
+            return await LoadCoreConfigSpeedtest(single);
+        }
         var coreType = selecteds.FirstOrDefault()?.CoreType == ECoreType.sing_box ? ECoreType.sing_box : ECoreType.Xray;
         var fileName = string.Format(Global.CoreSpeedtestConfigFileName, Utils.GetGuid(false));
         var configPath = Utils.GetBinConfigPath(fileName);
@@ -258,75 +273,6 @@ public class CoreManager
     private async Task UpdateFunc(bool notify, string msg)
     {
         await _updateFunc?.Invoke(notify, msg);
-    }
-
-    private static async Task WaitForProxyPort(CoreConfigContext? preContext)
-    {
-        if (preContext is null)
-        {
-            return;
-        }
-        if (!preContext.IsTunEnabled)
-        {
-            return;
-        }
-
-        using var rootCts = new CancellationTokenSource(Global.LocalFetch);
-        var rootToken = rootCts.Token;
-
-        var port = preContext.Node.Port;
-        // SOCKS5 client greeting: VER=5, NMETHODS=1, METHOD=0x00 (no auth)
-        ReadOnlyMemory<byte> greeting = new byte[] { 0x05, 0x01, 0x00 };
-        var buf = new byte[2];
-
-        while (!rootToken.IsCancellationRequested)
-        {
-            using var tcp = new TcpClient();
-            using var attemptCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(rootToken, attemptCts.Token);
-            var linkedToken = linkedCts.Token;
-            try
-            {
-                await tcp.ConnectAsync(Global.Loopback, port, linkedToken);
-                var stream = tcp.GetStream();
-
-                await stream.WriteAsync(greeting, linkedToken);
-
-                var read = await stream.ReadAsync(buf.AsMemory(0, 2), linkedToken);
-
-                // Server selection: VER=5, METHOD=0x00 — proxy is fully ready
-                if (read == 2 && buf[0] == 0x05)
-                {
-                    return;
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                if (!rootToken.IsCancellationRequested)
-                {
-                    continue;
-                }
-                Logging.SaveLog($"WaitForProxyPort Timeout waiting for proxy port {port} to be ready.");
-                return;
-            }
-            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionRefused)
-            {
-                // Connection refused, proxy not ready yet, wait 50ms before retrying
-                try
-                {
-                    await Task.Delay(50, rootToken);
-                }
-                catch (OperationCanceledException)
-                {
-                    Logging.SaveLog($"WaitForProxyPort Timeout waiting for proxy port {port} to be ready.");
-                    return;
-                }
-            }
-            catch
-            {
-                // Ignore other exceptions and continue
-            }
-        }
     }
 
     #endregion Private
