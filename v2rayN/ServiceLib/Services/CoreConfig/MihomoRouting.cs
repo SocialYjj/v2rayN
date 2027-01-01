@@ -23,7 +23,7 @@ internal static class MihomoRouting
                 var path = manager.GetCoreExecFile(manager.GetCoreInfo(core), out _);
                 if (!string.IsNullOrEmpty(path))
                 {
-                    rules.Add($"{ProcessRule(path)},DIRECT");
+                    rules.Add(JsonValue.Create($"{ProcessRule(path)},DIRECT"));
                 }
             }
         }
@@ -71,7 +71,7 @@ internal static class MihomoRouting
             }
         }
 
-        rules.Add($"MATCH,{final}");
+        rules.Add(JsonValue.Create($"MATCH,{final}"));
         profile["rules"] = rules;
         var resolver = new JsonObject
         {
@@ -162,7 +162,7 @@ internal static class MihomoRouting
         }
         if (RoutingRuleUtils.IsCatchAllRule(rule))
         {
-            rules.Add($"MATCH,{target}");
+            rules.Add(JsonValue.Create($"MATCH,{target}"));
             return;
         }
 
@@ -194,12 +194,12 @@ internal static class MihomoRouting
         foreach (var selector in selectors)
         {
             var parts = conditions.Append(selector).ToArray();
-            rules.Add(Compose(parts, target));
+            rules.Add(JsonValue.Create(Compose(parts, target)));
         }
         if (rule.Domain is not { Count: > 0 } && rule.Ip is not { Count: > 0 } && rule.Process is not { Count: > 0 }
             && conditions.Count > 0)
         {
-            rules.Add(Compose(conditions, target));
+            rules.Add(JsonValue.Create(Compose(conditions, target)));
         }
     }
 
